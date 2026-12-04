@@ -6,13 +6,24 @@ flags the ones that look "misbehaving", and prints a report. A SwiftUI GUI
 comes later on top of the same core.
 
 ## 2. What counts as "misbehaving" (MVP)
-- Threshold: process using **> 90% CPU**
-- Sustained: **more than 3 consecutive minutes (180 seconds)**
-- Detection granularity: sample every **1 second**
-- "Consecutive" means uninterrupted time; a single sample at or below
-  threshold resets the streak.
+Configurable per-metric criteria. A process is misbehaving when, for any
+enabled metric, **at least a configurable fraction of the samples in the
+past window exceeded the metric's threshold**.
 
-Out of scope for MVP (planned later): memory, disk I/O, network usage,
+- **Metrics (MVP):** CPU % and memory (RSS). GPU is deferred (see §8).
+- **Rule:** window of `--window` seconds (default **180**) sampled every
+  `--interval` seconds (default **1**). A process can only be flagged once it
+  has accumulated a full window of samples. It is then misbehaving when at
+  least `--fraction` (default **0.9**) of those samples exceeded the threshold
+  for that metric.
+- **Thresholds (configurable):** `--cpu-threshold` (default **90%**) and
+  `--memory-threshold` (absolute RSS, e.g. `2G`; unset = memory disabled).
+- **Combination across metrics:** OR — any enabled metric breach counts.
+- **No streak continuity rule.** A single sample under threshold no longer
+  resets the clock. Example: 179 of the past 180 samples in the red →
+  99.4% ≥ 90% → misbehaving, even though one sample broke the streak.
+
+Out of scope for MVP (planned later): GPU tracking, disk I/O, network usage,
 per-user filtering, history/trend charts, alerting/notifications, per-parent
 rolled-up totals.
 
@@ -23,24 +34,26 @@ rolled-up totals.
 - **CLI framework:** ArgumentParser (via SPM) for flags and subcommands.
 - **Process metrics source:** `ps` snapshots (parsed in Swift) for MVP.
   - Rationale: simple, debuggable, and fast enough at 1s sampling. If overhead
-    becomes an issue, we can swap the `MetricsCollector` to libproc without
-    touching the tracker/reporter.
-- **Tracking state:** in-memory tracker keyed by (PID, process start time)
-  to avoid misattribution after PID reuse.
+    becomes an issue, the `MetricsCollector` can be swapped (e.g. libproc)
+    without touching the tracker/reporter.
+- **Tracking state:** in-memory, keyed by (PID, process start time) to avoid
+  misattribution after PID reuse. Each tracked process keeps a sliding
+  window of per-sample over/under-threshold outcomes (per metric), not a
+  single consecutive counter.
 - **Output:** ANSI table (stdout) plus an `--json` mode for scripting.
 - **Build system:** SPM `Package.swift`
-  - `Sources/ProcWatchCore/` — library: models, metrics collector, streak
+  - `Sources/ProcWatchCore/` — library: models, metrics collector, window
     tracker, reporter (shared with the future GUI, fully testable)
   - `Sources/ProcWatchCLI/` — executable: argument parsing, run loop
-  - `Tests/ProcWatchCoreTests/` — unit tests for streak logic and parsing
+  - `Tests/ProcWatchCoreTests/` — unit tests for window/fraction logic and parsing
 
 ## 4. Architecture
-```
+```text
 +------------------+      +------------------+
 |   ProcWatchCLI   | ---> |   ProcWatchCore  |
 | (args, loop,     |      |  Models          |
 |  output)         |      |  MetricsCollector|
-+------------------+      |  StreakTracker   |
++------------------+      |  WindowTracker   |
                           |  Reporter        |
 +------------------+      +------------------+
 |    (future)      | ---> |       ^          |
@@ -51,66 +64,88 @@ rolled-up totals.
 ```
 - **MetricsCollector**: every interval, snapshots the process table (pid,
   ppid, %cpu, rss, command, etime/start time).
-- **StreakTracker**: given a snapshot, updates per-process continuous
-  over-threshold time; emits "misbehaving" events when a streak crosses the
-  threshold; resets when the process drops below it or exits.
+- **WindowTracker**: given a snapshot, updates each process's sliding window
+  of over/under-threshold outcomes per metric; reports misbehaving processes
+  once the full window is observed and the fraction is met; drops records for
+  processes that exited.
 - **Reporter**: renders the live CLI table (refreshing screen or periodic
   lines) and `--json` snapshots.
 - The future **GUI** imports `ProcWatchCore` and observes the same events —
   no duplicated logic.
 
 ## 5. Key decisions and reasoning
-1. **In-memory streaks, no persistent history** for MVP. Restarting the tool
-   resets detection. Acceptable for the first version; a `--state` file can
-   be added later if continuity across restarts is needed.
-2. **CPU sampling via `ps` parsing** instead of libproc. Slower and
-   slightly noisier, but far simpler to implement and debug, and fine at
-   1s granularity. The collector interface is deliberately narrow so the
-   source can be swapped without touching the rest of the system.
+1. **In-memory window state, no persistent history** for MVP. Restarting the
+   tool resets detection. Acceptable for the first version; a `--state` file
+   can be added later if continuity across restarts is needed.
+2. **CPU + memory via `ps`, not libproc.** Slower and slightly noisier, but
+   far simpler to implement and debug, and fine at 1s granularity. The
+   collector interface is deliberately narrow so the source can be swapped
+   without touching the rest of the system.
 3. **One shared core library.** The CLI is a thin shell over
    `ProcWatchCore`, and the GUI will reuse it. This is the single most
    important architectural decision because the GUI is on the roadmap.
 4. **Key processes by (PID, start time), not PID alone.** PIDs get reused
-   after processes exit, which would corrupt streak bookkeeping.
+   after processes exit, which would corrupt tracking.
 5. **JSON output from day one.** Lets the GUI consume the same data model
    and makes the tool scriptable without parsing ANSI text.
 6. **No privileged/root requirement.** Only standard user-space
-   introspection (`ps`, process lists). No kexts, no private APIs.
+   introspection (`ps`, process lists). No kexts, no private APIs, no
+   root-only tools. This is why GPU is deferred (its only reliable sources
+   are privileged or per-process-unavailable — see §8).
 7. **Per-process tracking, not per-parent.** Rolling up a runaway build's
    dozens of child workers under its parent is a real but nontrivial
    feature; deferring it keeps the MVP definition of "misbehaving" crisp.
-8. **CPU-only in MVP.** Memory/disk tracking is a later milestone; mixing
-   sources and failure modes into the first version would dilute the
-   "misbehaving" definition.
+8. **Fraction-of-window rule, not consecutive streaks.** One bad sample out
+   of 180 should not erase 179 seconds of genuine over-threshold behavior.
+   The trade-off is that a process with a mostly-red window passes even with
+   occasional slips; the `--fraction` flag makes the tolerance explicit and
+   tunable. Rule: full window observed AND fraction ≥ threshold.
+9. **CPU + memory in MVP; GPU later.** Mixing sources and failure modes into
+   the first version would dilute the "misbehaving" definition. GPU is the
+   hardest metric to source honestly on macOS, so it is its own milestone.
 
 ## 6. CLI surface (proposed)
-```
-procwatch run [--threshold 90] [--duration 180] [--interval 1]
-              [--json] [--once]
+```sh
+procwatch run [--metric cpu,memory] [--cpu-threshold 90] [--memory-threshold 2G]
+              [--window 180] [--fraction 0.9] [--interval 1] [--json] [--once]
 procwatch --version
 ```
 - `run`: continuous monitoring; prints a table of currently-misbehaving
-  processes.
+  processes (and optionally all tracked ones).
 - `--once`: one snapshot, then exits (useful for tests and cron).
+- `--metric`: comma-separated subset of metrics to enable; default `cpu,memory`
+  (memory requires `--memory-threshold` or is disabled).
+- `--window`: seconds of samples checked per metric (default 180).
+- `--fraction`: required over-threshold fraction of the window (default 0.9).
+- `--interval`: sampling interval in seconds (default 1).
 - Exit codes: 0 = nothing misbehaving, 1 = misbehaving processes found,
   2 = usage/runtime error.
 
 ## 7. Milestones
-- **M1 (CLI MVP):** metrics collector, streak tracker, live table output,
-  `--json`, unit tests for streak accumulation/reset/exit logic.
+- **M1 (CLI MVP):** metrics collector (CPU + RSS), window tracker
+  (fraction-of-window rule), live table output, `--json`, unit tests for
+  window accumulation/fraction/exit logic.
 - **M2:** tests + docs + polish (colors, verbose/compact mode, `--once`,
   robust `ps` parsing for edge cases).
 - **M3 (GUI):** SwiftUI app importing `ProcWatchCore`, live list,
-  streak-duration aging display, alerts (macOS notification + dock icon).
+  window-aging display, alerts (macOS notification + dock icon).
+- **M4 (future):** GPU tracking, once a reliable per-process source is found
+  (see §8).
 
 ## 8. Open questions / future work
-1. Should child processes roll up under their parent, or stay per-process?
+1. **GPU data source.** No `ps`-equivalent exposes per-process GPU utilization
+   on macOS. Options: (a) defer (recommended), (b) best-effort `ioreg` /
+   IOAccelerator parsing (unreliable per-process), (c) root-only
+   `powermetrics` (violates §5.6). Awaits a decision before any GPU code.
+2. **Memory threshold expression.** Absolute RSS (e.g. `2G`) vs percentage of
+   system RAM. Plan assumes absolute RSS; revisit once we have field data.
+3. Should child processes roll up under their parent, or stay per-process?
    (MVP: per-process.)
-2. When to add memory/disk I/O tracking? (Proposed: after M1 ships.)
-3. Notifications (macOS notification when a streak crosses 3 minutes) —
-   M1 or M3? (Proposed: M3.)
-4. Do we need continuity of streaks across tool restarts (state file)?
+4. When to add disk I/O / network tracking? (Proposed: after M1 ships.)
+5. Notifications (macOS notification when a process crosses the fraction
+   threshold) — M1 or M3? (Proposed: M3.)
+6. Do we need continuity of windows across tool restarts (state file)?
    (MVP: no.)
-5. Should the GUI be a standalone app target in the same SPM package, or a
+7. Should the GUI be a standalone app target in the same SPM package, or a
    separate Xcode project? (Proposed: same SPM package, `ProcWatchApp`
    target.)
