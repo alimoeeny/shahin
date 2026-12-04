@@ -1,0 +1,76 @@
+# procwatch
+
+A macOS CLI that monitors running processes and flags the ones that look
+**misbehaving**: a process is flagged when at least `--fraction` of the
+samples in the past `--window` seconds exceeded its metric threshold.
+
+CPU and memory (RSS) are tracked via `ps`. GPU is deferred (see
+`plan.md` §8) — there is no reliable per-process GPU source on macOS.
+
+## Requirements
+
+- macOS 13+
+- Swift 5.9+ toolchain (from Xcode or a toolchain distribution) — for building
+
+## Run
+
+```bash
+swift build
+
+# Continuous monitoring (default) — prints a live ANSI table, Ctrl-C to quit
+./.build/debug/procwatch run
+
+# Single snapshot, then exit (useful for tests/cron)
+./.build/debug/procwatch run --once
+
+# Machine-readable output
+./.build/debug/procwatch run --once --json
+```
+
+Equivalent to `swift run procwatch run [--once]`.
+
+## Options
+
+| Flag                 | Default | Meaning                                                        |
+|----------------------|---------|----------------------------------------------------------------|
+| `--cpu-threshold`    | `90`    | CPU % threshold per sample                                     |
+| `--memory-threshold` | off     | Absolute RSS, e.g. `512MB`, `2G` (unset = memory disabled)     |
+| `--window`           | `180`   | Seconds of samples kept per metric                             |
+| `--fraction`         | `0.9`   | Required over-threshold fraction of the window                 |
+| `--interval`         | `1`     | Sampling interval, seconds                                     |
+| `--json`             | off     | Machine-readable output instead of the ANSI table             |
+| `--once`             | off     | One snapshot, then exit                                        |
+
+Memory is enabled only when `--memory-threshold` is given; CPU is always
+enabled. A process is flagged if **any** enabled metric breaches
+(OR semantics).
+
+## Exit codes
+
+| Code | Meaning                        |
+|------|--------------------------------|
+| 0    | Nothing misbehaving            |
+| 1    | At least one misbehaving process |
+| 2    | Usage or runtime error          |
+
+A full window must be observed before a process can be flagged (a freshly
+started process cannot be declared misbehaving on its first sample).
+
+## Test
+
+```bash
+swift test
+```
+
+## Project layout
+
+- `Sources/ProcWatchCore/` — library shared with the future GUI: `Models`,
+  `MetricsCollector` (ps), `WindowTracker`, `MemoryParser`, `Reporter`
+- `Sources/ProcWatchCLI/` — entry point (argument parsing, run loop)
+- `Tests/ProcWatchCoreTests/` — unit tests for window/fraction logic, parsing
+- `plan.md` — design, decisions, milestones
+
+## Roadmap
+
+See `plan.md` §7: M1 CLI MVP (done), M2 tests/polish (in progress), M3 SwiftUI
+GUI, M4 GPU tracking.

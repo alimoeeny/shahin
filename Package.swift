@@ -1,0 +1,27 @@
+// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+    name: "ProcWatch",
+    platforms: [.macOS(.v13)],
+    products: [
+        .executable(name: "procwatch", targets: ["ProcWatchCLI"]),
+        .library(name: "ProcWatchCore", targets: ["ProcWatchCore"]),
+    ],
+    targets: [
+        .target(
+            name: "ProcWatchCore",
+            path: "Sources/ProcWatchCore"
+        ),
+        .executableTarget(
+            name: "ProcWatchCLI",
+            dependencies: ["ProcWatchCore"],
+            path: "Sources/ProcWatchCLI"
+        ),
+        .testTarget(
+            name: "ProcWatchCoreTests",
+            dependencies: ["ProcWatchCore"],
+            path: "Tests/ProcWatchCoreTests"
+        ),
+    ]
+)

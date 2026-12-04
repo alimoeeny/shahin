@@ -31,7 +31,8 @@ rolled-up totals.
 - **Language / toolchain:** Swift 5.9+, Swift Package Manager (SPM).
   - Rationale: macOS native; the later GUI will be SwiftUI, so the CLI and
     GUI can share one core library. No Python runtime dependency.
-- **CLI framework:** ArgumentParser (via SPM) for flags and subcommands.
+- **CLI framework:** none (hand-rolled argument parsing in `main.swift`).
+  The CLI is small; ArgumentParser can be added if the surface grows.
 - **Process metrics source:** `ps` snapshots (parsed in Swift) for MVP.
   - Rationale: simple, debuggable, and fast enough at 1s sampling. If overhead
     becomes an issue, the `MetricsCollector` can be swapped (e.g. libproc)
@@ -106,15 +107,15 @@ rolled-up totals.
 
 ## 6. CLI surface (proposed)
 ```sh
-procwatch run [--metric cpu,memory] [--cpu-threshold 90] [--memory-threshold 2G]
+procwatch run [--cpu-threshold 90] [--memory-threshold 2G]
               [--window 180] [--fraction 0.9] [--interval 1] [--json] [--once]
 procwatch --version
 ```
 - `run`: continuous monitoring; prints a table of currently-misbehaving
   processes (and optionally all tracked ones).
 - `--once`: one snapshot, then exits (useful for tests and cron).
-- `--metric`: comma-separated subset of metrics to enable; default `cpu,memory`
-  (memory requires `--memory-threshold` or is disabled).
+- CPU is always enabled; memory is enabled only when `--memory-threshold` is
+  given. A process is flagged if **any** enabled metric breaches it (OR).
 - `--window`: seconds of samples checked per metric (default 180).
 - `--fraction`: required over-threshold fraction of the window (default 0.9).
 - `--interval`: sampling interval in seconds (default 1).
