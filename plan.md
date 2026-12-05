@@ -148,5 +148,7 @@ procwatch --version
 6. Do we need continuity of windows across tool restarts (state file)?
    (MVP: no.)
 7. Should the GUI be a standalone app target in the same SPM package, or a
-   separate Xcode project? (Proposed: same SPM package, `ProcWatchApp`
-   target.)
+   separate Xcode project? **Resolved 2026-12-04:** same SPM package,
+   `ProcWatchApp` executable target. `Scripts/package-app.sh` assembles the
+   `.app` bundle (LSUIElement + ad-hoc signing) — see
+   `docs/superpowers/specs/2026-12-04-menubar-app-design.md`.

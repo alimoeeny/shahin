@@ -65,16 +65,17 @@ Matches plan §5.3 ("the CLI is a thin shell over the shared core; the GUI
 will reuse it"). CLI remains a standalone convenience for scripts and is
 not de-duplicated into the app.
 
-**(C) Menu bar app as an Xcode project vs SPM-only packaging.**
-SPM produces an executable, not a signed `.app` bundle; there is no way to
-get a proper agent-mode menubar app (LSUIElement, Info.plist, dock icon,
-signing) from SPM alone. Chosen: the GUI is an **Xcode app project**
-(target `ProcWatchApp`) with `ProcWatchCore` as a local SPM package
-dependency; the CLI target (`ProcWatchCLI`) stays in the SPM package. The
-CLI and the app ship from the same repo; the core is shared in-process.
-
-*This packaging call is settled here as a builder call and the user may
-override it.*
+**(C) Menu bar app packaging.**
+SPM alone produces an executable, not a signed `.app` bundle — no
+LSUIElement, no Info.plist, no dock-icon suppression. The GUI is an SPM
+**executable target** (`ProcWatchApp`) in the same package as the core and
+CLI. `Scripts/package-app.sh` assembles the `.app` bundle: copies the
+binary into `Contents/MacOS/`, writes an `Info.plist` with `LSUIElement`,
+and ad-hoc-signs it. Xcode still opens the SPM package for development;
+the bundle is packaging, not development. This route was chosen over a
+hand-written `.xcodeproj` because it was verified end-to-end (build →
+bundle → launch → clean exit) in the working environment; a hand-written
+project plist is fragile and could not be reliably verified there.
 
 ## What the user decided (2026-12-04)
 
@@ -118,7 +119,7 @@ override it.*
 - `WindowTracker`, `MetricsCollector`, `Reporter` unchanged. No streak
   semantics elsewhere.
 
-### App (new, Xcode target `ProcWatchApp`)
+### App (new, SPM executable target `ProcWatchApp`)
 
 - Menu bar icon (SwiftUI `MenuBarExtra`, preferred on macOS 13+;
   `NSStatusItem` is the imperative fallback): passive glyph → active glyph
