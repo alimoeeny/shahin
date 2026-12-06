@@ -1,0 +1,196 @@
+import AppKit
+import Foundation
+import SwiftUI
+import ProcWatchCore
+
+/// NSWindow delegate: closing the window hides it instead of destroying it.
+private final class WindowDelegate: NSObject, NSWindowDelegate {
+    weak var model: AppModel?
+
+    func windowShouldClose(_ notification: NSWindow) -> Bool {
+        notification.orderOut(nil)
+        return false
+    }
+}
+
+/// Single source of truth for the running app: collection loop, sticky
+/// retention, event history, menubar icon state and window visibility.
+/// Everything is @MainActor-isolated; the collection timer fires on the main run loop.
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var offenders: [StickyRetention.Entry] = []
+    @Published var history: [EventLog.Entry] = []
+    @Published var isMenubarActive = false
+    @Published var stickyEnabled = true
+    @Published var whitelisted: Set<String> = []
+
+    private var menubarIcon: StatusIconController?
+    private var window: NSWindow?
+    private let windowDelegate = WindowDelegate()
+
+    private let collector = MetricsCollector()
+    private let tracker = WindowTracker()
+    private var retention = StickyRetention()
+    private var eventLog = EventLog()
+    private var previousIdentities: Set<String> = []
+    private var timer: Timer?
+
+    // MARK: - Lifecycle
+
+    func start() {
+        attachIcon()
+        runTick()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.runTick() }
+        }
+        RunLoop.main.add(timer!, forMode: .common)
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        menubarIcon?.remove()
+        menubarIcon = nil
+        window?.orderOut(nil)
+        window = nil
+        windowDelegate.model = nil
+    }
+
+    private func attachIcon() {
+        guard menubarIcon == nil else { return }
+        let controller = StatusIconController(
+            passiveSymbol: "waveform",
+            activeSymbol: "waveform.circle.fill",
+            action: #selector(menubarClicked)
+        )
+        controller.buttonTarget(self)
+        controller.isActive = isMenubarActive
+        menubarIcon = controller
+    }
+
+    @objc private func menubarClicked() {
+        toggleWindow()
+    }
+
+    func toggleWindow() {
+        if let window, window.isVisible {
+            window.orderOut(nil)
+        } else {
+            showWindow()
+        }
+    }
+
+    private func showWindow() {
+        if let window = window {
+            window.makeKeyAndOrderFront(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            return
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 420),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "procwatch"
+        window.center()
+        window.delegate = windowDelegate
+        window.setFrameAutosaveName("procwatch-main")
+        let hosting = NSHostingView(rootView: OffenderListView(model: self))
+        hosting.frame = window.contentView?.bounds ?? hosting.frame
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        windowDelegate.model = self
+        self.window = window
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Tick
+
+    private func runTick() {
+        tick()
+    }
+
+    /// One collection-and-transition pass. Public for tests and scripted checks.
+    func tick(now: Date = Date()) {
+        do {
+            let snapshots = try collector.collect()
+            let result = tracker.update(snapshot: snapshots)
+
+            // Only non-whitelisted identities participate in the flag/unflag diff.
+            let nonWhitelisted = result.misbehaving
+                .filter { !whitelisted.contains(Whitelist.key(for: $0.command)) }
+                .map { $0.identity }
+            let currentKeys = Set(nonWhitelisted)
+
+            let (flagged, unflagged) = Transitions.diff(previous: previousIdentities, current: currentKeys)
+            for identity in flagged.sorted() {
+                if let proc = result.misbehaving.first(where: { $0.identity == identity }) {
+                    eventLog.record(.flag, identity: identity, detail: proc.command, at: now)
+                }
+            }
+            for identity in unflagged.sorted() {
+                eventLog.record(.unflag, identity: identity, at: now)
+            }
+
+            previousIdentities = currentKeys
+            retention.apply(result.misbehaving, now: now)
+            isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving, whitelisted: whitelisted)
+            menubarIcon?.isActive = isMenubarActive
+
+            offenders = retention.entries
+            history = eventLog.entries
+        } catch {
+            // Keep the last published state; icon goes quiet rather than staying lit.
+            isMenubarActive = false
+            menubarIcon?.isActive = false
+        }
+    }
+
+    // MARK: - User actions
+
+    func acknowledge(_ identity: String) {
+        retention.acknowledge(identity)
+        eventLog.record(.acknowledged, identity: identity)
+        offenders = retention.entries
+        history = eventLog.entries
+    }
+
+    func clearAll() {
+        retention.clear()
+        eventLog.record(.cleared)
+        offenders = retention.entries
+        history = eventLog.entries
+    }
+
+    func setStickyEnabled(_ enabled: Bool) {
+        stickyEnabled = enabled
+        retention.setEnabled(enabled)
+        offenders = retention.entries
+    }
+
+    func toggleWhitelist(_ key: String) {
+        let adding = !whitelisted.contains(key)
+        if adding {
+            whitelisted.insert(key)
+            // Evict whitelisted identities from the diff baseline so a flag from
+            // before the whitelist doesn't trigger a spurious unflag later.
+            let whitelistedActive = Set(retention.entries
+                .filter { $0.isActive && whitelisted.contains(Whitelist.key(for: $0.command)) }
+                .map { $0.identity })
+            previousIdentities.subtract(whitelistedActive)
+            eventLog.record(.whitelistAdded, detail: key)
+        } else {
+            whitelisted.remove(key)
+            eventLog.record(.whitelistRemoved, detail: key)
+        }
+
+        isMenubarActive = retention.entries.contains {
+            $0.isActive && !whitelisted.contains(Whitelist.key(for: $0.command))
+        }
+        menubarIcon?.isActive = isMenubarActive
+
+        offenders = retention.entries
+        history = eventLog.entries
+    }
+}
