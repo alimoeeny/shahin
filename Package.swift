@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .executable(name: "procwatch", targets: ["ProcWatchCLI"]),
+        .executable(name: "ProcWatchApp", targets: ["ProcWatchApp"]),
         .library(name: "ProcWatchCore", targets: ["ProcWatchCore"]),
     ],
     targets: [
@@ -17,6 +18,11 @@ let package = Package(
             name: "ProcWatchCLI",
             dependencies: ["ProcWatchCore"],
             path: "Sources/ProcWatchCLI"
+        ),
+        .executableTarget(
+            name: "ProcWatchApp",
+            dependencies: ["ProcWatchCore"],
+            path: "App"
         ),
         .testTarget(
             name: "ProcWatchCoreTests",
