@@ -1,0 +1,174 @@
+import XCTest
+@testable import ProcWatchCore
+
+final class StickyRetentionTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_783_000_000)
+    private let t1 = Date(timeIntervalSince1970: 1_783_000_100)
+
+    private func makeTracked(
+        identity: String = "4242@Thu Nov 30 11:24:50 2026",
+        pid: Int = 4242,
+        rssKB: Int = 1000,
+        cpu: Double = 95.0,
+        isMisbehaving: Bool = true
+    ) -> TrackedProcess {
+        TrackedProcess(
+            identity: identity, pid: pid, command: "llama.cpp-server",
+            startedAt: "Thu Nov 30 11:24:50 2026", rssKB: rssKB, cpuPercent: cpu,
+            cpuSamples: 180, cpuOver: 180, memorySamples: 180, memoryOver: 0,
+            isMisbehaving: isMisbehaving
+        )
+    }
+
+    func testFirstCrossingAddsEntryWithCurrentTimestamps() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        retention.apply([proc], now: t0)
+
+        XCTAssertEqual(retention.entries.count, 1)
+        let entry = retention.entries[0]
+        XCTAssertEqual(entry.identity, proc.identity)
+        XCTAssertEqual(entry.pid, 4242)
+        XCTAssertEqual(entry.command, "llama.cpp-server")
+        XCTAssertTrue(entry.isActive)
+        XCTAssertEqual(entry.firstSeenAt, t0)
+        XCTAssertEqual(entry.lastActiveAt, t0)
+        XCTAssertEqual(entry.rssKB, 1000)
+        XCTAssertEqual(entry.cpuPercent, 95.0)
+    }
+
+    func testDropBelowThresholdStaysResolvedWithLastActivationKept() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        retention.apply([proc], now: t0)
+        retention.apply([], now: t1)
+
+        XCTAssertEqual(retention.entries.count, 1)
+        let entry = retention.entries[0]
+        XCTAssertEqual(entry.identity, proc.identity)
+        XCTAssertFalse(entry.isActive)
+        // firstSeenAt/lastActiveAt both stay at t0 (last activation time).
+        XCTAssertEqual(entry.firstSeenAt, t0)
+        XCTAssertEqual(entry.lastActiveAt, t0)
+    }
+
+    func testFieldsUpdateOnReapply() {
+        var retention = StickyRetention()
+
+        retention.apply([makeTracked(rssKB: 1000, cpu: 95.0)], now: t0)
+        retention.apply([makeTracked(rssKB: 2000, cpu: 97.0)], now: t1)
+
+        XCTAssertEqual(retention.entries.count, 1)
+        let entry = retention.entries[0]
+        XCTAssertEqual(entry.rssKB, 2000)
+        XCTAssertEqual(entry.cpuPercent, 97.0)
+        XCTAssertEqual(entry.firstSeenAt, t0)
+        XCTAssertEqual(entry.lastActiveAt, t1)
+        XCTAssertTrue(entry.isActive)
+    }
+
+    func testAcknowledgeRemovesEntry() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        retention.apply([proc], now: t0)
+        retention.acknowledge(proc.identity)
+
+        XCTAssertTrue(retention.entries.isEmpty)
+    }
+
+    func testAcknowledgeIsNoOpForUnknownIdentity() {
+        var retention = StickyRetention()
+        retention.apply([makeTracked()], now: t0)
+
+        retention.acknowledge("9999@some-start-time")
+
+        XCTAssertEqual(retention.entries.count, 1)
+    }
+
+    func testClearRemovesAllEntries() {
+        var retention = StickyRetention()
+        retention.apply([makeTracked(identity: "a"), makeTracked(identity: "b")], now: t0)
+
+        retention.clear()
+
+        XCTAssertTrue(retention.entries.isEmpty)
+    }
+
+    func testReFlagAfterAcknowledgeReaddsWithFreshTimestamp() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        retention.apply([proc], now: t0)
+        retention.acknowledge(proc.identity)
+        retention.apply([proc], now: t1)
+
+        XCTAssertEqual(retention.entries.count, 1)
+        let entry = retention.entries[0]
+        XCTAssertEqual(entry.firstSeenAt, t1)
+        XCTAssertEqual(entry.lastActiveAt, t1)
+        XCTAssertTrue(entry.isActive)
+    }
+
+    func testDisableRetentionDropsResolvedKeepsActive() {
+        var retention = StickyRetention()
+        let alpha = makeTracked(identity: "alpha")
+        let beta = makeTracked(identity: "beta")
+
+        // t0: both live — both active. t1: only b live — a becomes resolved.
+        retention.apply([alpha, beta], now: t0)
+        retention.apply([beta], now: t1)
+        XCTAssertEqual(retention.entries.count, 2)
+
+        retention.setEnabled(false)
+
+        XCTAssertEqual(retention.entries.count, 1)
+        XCTAssertEqual(retention.entries[0].identity, "beta")
+        XCTAssertTrue(retention.entries[0].isActive)
+        XCTAssertFalse(retention.isEnabled)
+    }
+
+    func testReEnableDropsNothingAndFlipsFlagOnly() {
+        var retention = StickyRetention()
+        let proc = makeTracked(identity: "a")
+
+        retention.apply([proc], now: t0)   // active
+        retention.apply([], now: t1)      // resolved
+        retention.setEnabled(false)       // resolved dropped -> a is gone
+        XCTAssertTrue(retention.entries.isEmpty)
+
+        retention.setEnabled(true)        // flip only; resolved entries do NOT come back
+
+        XCTAssertTrue(retention.entries.isEmpty)
+        XCTAssertTrue(retention.isEnabled)
+    }
+
+    func testActiveEntriesSortFirstThenResolved() {
+        var retention = StickyRetention()
+        let alpha = makeTracked(identity: "alpha")
+        let beta = makeTracked(identity: "beta")
+
+        // t0: both active (same timestamp, order not guaranteed).
+        retention.apply([alpha, beta], now: t0)
+        // t1: only b live — a resolved. Ordering must be: active b (t1), then resolved a (t0).
+        retention.apply([beta], now: t1)
+
+        XCTAssertEqual(retention.entries.count, 2)
+        XCTAssertEqual(retention.entries[0].identity, "beta")
+        XCTAssertTrue(retention.entries[0].isActive)
+        XCTAssertEqual(retention.entries[1].identity, "alpha")
+        XCTAssertFalse(retention.entries[1].isActive)
+    }
+
+    func testIdenticalIdentityInsertNeverDuplicates() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        // The same identity twice in one apply must not create duplicate entries.
+        retention.apply([proc, proc], now: t0)
+
+        XCTAssertEqual(retention.entries.count, 1)
+    }
+}
