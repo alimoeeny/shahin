@@ -33,7 +33,7 @@ final class StatusIconController {
     }
 
     /// Wire the button's target. Called by AppModel once the model is ready.
-    func buttonTarget(_ target: AnyObject) {
+    func buttonTarget(target: AnyObject) {
         button.target = target
     }
 

@@ -62,15 +62,39 @@ started process cannot be declared misbehaving on its first sample).
 swift test
 ```
 
+## Menu bar app
+
+A passive macOS menubar app built from the same `ProcWatchCore` library.
+Click the menubar icon to open the offender window — live offender list with
+scan status, and event history (when available; currently live list only).
+
+```bash
+./Scripts/package-app.sh   # swift build (release) + .build/procwatch.app
+open .build/procwatch.app
+```
+
+The app is menu-bar-only (`LSUIElement`, no Dock icon). Icon states:
+
+| State                              | Symbol                          | Tint   |
+|------------------------------------|----------------------------------|--------|
+| Idle (nothing misbehaving)         | `waveform`                       | quiet  |
+| Offenders flagged                  | `waveform.circle.fill`           | orange |
+| Collection failing                 | `exclamationmark.triangle.fill`  | yellow |
+
+Note: no menubar menu or quit control is wired yet — quit the process (e.g.
+`kill` or force-quit from Activity Monitor). The window hides when closed.
+
 ## Project layout
 
-- `Sources/ProcWatchCore/` — library shared with the future GUI: `Models`,
+- `Sources/ProcWatchCore/` — shared library (CLI + menubar app): `Models`,
   `MetricsCollector` (ps), `WindowTracker`, `MemoryParser`, `Reporter`
+- `App/` — menubar app: `main.swift` (NSApplication), `AppModel`,
+  `StatusIconController` (NSStatusItem), `OffenderListView`
 - `Sources/ProcWatchCLI/` — entry point (argument parsing, run loop)
 - `Tests/ProcWatchCoreTests/` — unit tests for window/fraction logic, parsing
 - `plan.md` — design, decisions, milestones
 
 ## Roadmap
 
-See `plan.md` §7: M1 CLI MVP (done), M2 tests/polish (in progress), M3 SwiftUI
-GUI, M4 GPU tracking.
+See `plan.md` §7: M1 CLI MVP (done), M2 tests/polish (in progress), M3 menubar
+app (in progress), M4 GPU tracking.

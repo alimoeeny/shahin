@@ -65,7 +65,7 @@ final class AppModel: ObservableObject {
             activeSymbol: "waveform.circle.fill",
             action: #selector(menubarClicked)
         )
-        controller.buttonTarget(self)
+        controller.buttonTarget(target: self)
         controller.isActive = isMenubarActive
         controller.isFailure = collectionFailed
         menubarIcon = controller
