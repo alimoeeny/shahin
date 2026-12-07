@@ -8,11 +8,18 @@ struct OffenderListView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("procwatch")
-                .font(.title2)
-                .fontWeight(.semibold)
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "waveform")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text("procwatch")
+                    .font(.title2)
+                    .fontWeight(.semibold)
+                Spacer()
+                headerStatus
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
 
             Divider().padding(.top, 10)
 
@@ -25,15 +32,45 @@ struct OffenderListView: View {
         .frame(minWidth: 480, minHeight: 300)
     }
 
+    private var headerStatus: some View {
+        Group {
+        if model.collectionFailed {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                Text("collection failing — retrying")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        } else if let lastScanAt = model.lastScanAt {
+            Text("scanned \(ageString(since: lastScanAt))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            Text("starting…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        }
+    }
+
+    private func ageString(since date: Date) -> String {
+        let seconds = Int(Date().timeIntervalSince(date))
+        if seconds < 5 { return "just now" }
+        if seconds < 60 { return "\(seconds)s ago" }
+        let minutes = seconds / 60
+        return "\(minutes)m ago"
+    }
+
     private var emptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 40))
                 .foregroundStyle(.green)
-            Text("No resource hogs detected")
+            Text("Nothing exceeding thresholds")
                 .font(.title3)
-                .foregroundStyle(.secondary)
-            Text("Monitoring all processes. Offenders appear here as they become misbehaving.")
+                .fontWeight(.semibold)
+            Text("All processes within thresholds. Offenders appear here as they become misbehaving.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

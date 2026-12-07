@@ -23,6 +23,8 @@ final class AppModel: ObservableObject {
     @Published var isMenubarActive = false
     @Published var stickyEnabled = true
     @Published var whitelisted: Set<String> = []
+    @Published var collectionFailed = false
+    @Published var lastScanAt: Date? = nil
 
     private var menubarIcon: StatusIconController?
     private var window: NSWindow?
@@ -65,6 +67,7 @@ final class AppModel: ObservableObject {
         )
         controller.buttonTarget(self)
         controller.isActive = isMenubarActive
+        controller.isFailure = collectionFailed
         menubarIcon = controller
     }
 
@@ -136,14 +139,20 @@ final class AppModel: ObservableObject {
             previousIdentities = currentKeys
             retention.apply(result.misbehaving, now: now)
             isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving, whitelisted: whitelisted)
+            collectionFailed = false
+            lastScanAt = now
             menubarIcon?.isActive = isMenubarActive
+            menubarIcon?.isFailure = false
 
             offenders = retention.entries
             history = eventLog.entries
         } catch {
-            // Keep the last published state; icon goes quiet rather than staying lit.
+            // Keep the last published state; icon shows a distinct failure state
+            // instead of looking healthy and instead of silently going quiet.
+            collectionFailed = true
             isMenubarActive = false
             menubarIcon?.isActive = false
+            menubarIcon?.isFailure = true
         }
     }
 
