@@ -53,6 +53,11 @@ struct OffenderListView: View {
             footer
         }
         .frame(minWidth: 480, minHeight: 300)
+        .sheet(item: $model.pendingKill) { entry in
+            KillConfirmationView(entry: entry,
+                                 onConfirm: { model.confirmKill() },
+                                 onCancel: { model.cancelKill() })
+        }
     }
 
     private var headerStatus: some View {
@@ -130,6 +135,13 @@ struct OffenderListView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if entry.isActive {
+                Button(action: { model.requestKill(entry) }) {
+                    Image(systemName: "xmark.circle")
+                }
+                .buttonStyle(.plain)
+                .help("Kill process")
+            }
             Button(action: { model.toggleWhitelist(key) }) {
                 Image(systemName: isWhitelisted ? "shield.lefthalf.fill" : "shield")
             }

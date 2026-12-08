@@ -25,6 +25,7 @@ final class AppModel: ObservableObject {
     @Published var whitelisted: Set<String> = []
     @Published var collectionFailed = false
     @Published var lastScanAt: Date? = nil
+    @Published var pendingKill: StickyRetention.Entry? = nil
 
     private var menubarIcon: StatusIconController?
     private var window: NSWindow?
@@ -170,6 +171,50 @@ final class AppModel: ObservableObject {
         eventLog.record(.cleared)
         offenders = retention.entries
         history = eventLog.entries
+    }
+
+    // MARK: - Kill flow
+
+    func requestKill(_ entry: StickyRetention.Entry) {
+        pendingKill = entry
+    }
+
+    func cancelKill() {
+        pendingKill = nil
+    }
+
+    func confirmKill() {
+        guard let entry = pendingKill else { return }
+        pendingKill = nil
+        eventLog.record(.killRequested, identity: entry.identity, detail: entry.command)
+        guard ProcessKiller.terminate(pid: entry.pid) else {
+            eventLog.record(.killFailed, identity: entry.identity,
+                            detail: "SIGTERM not delivered (process gone or not permitted)")
+            history = eventLog.entries
+            return
+        }
+        eventLog.record(.killConfirmed, identity: entry.identity, detail: "SIGTERM delivered")
+        history = eventLog.entries
+        scheduleKillGrace(pid: entry.pid, identity: entry.identity)
+    }
+
+    /// 5s grace: SIGKILL only while the process is still alive. One-shot timer;
+    /// it dies with the app if the app terminates first, so it needs no tracking.
+    private func scheduleKillGrace(pid: Int, identity: String) {
+        let graceTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if ProcessKiller.isAlive(pid: pid) {
+                    let forced = ProcessKiller.forceKill(pid: pid)
+                    self.eventLog.record(forced ? .killDone : .killFailed, identity: identity,
+                                         detail: forced ? "SIGKILL after grace" : "SIGKILL not delivered")
+                } else {
+                    self.eventLog.record(.killDone, identity: identity, detail: "SIGTERM")
+                }
+                self.history = eventLog.entries
+            }
+        }
+        RunLoop.main.add(graceTimer, forMode: .common)
     }
 
     func setStickyEnabled(_ enabled: Bool) {
