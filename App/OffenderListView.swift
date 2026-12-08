@@ -6,6 +6,15 @@ import ProcWatchCore
 struct OffenderListView: View {
     @ObservedObject var model: AppModel
 
+    /// History rows shown before the "+N older events" line; the model caps at 200.
+    private static let historyPreviewCount = 15
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -16,6 +25,12 @@ struct OffenderListView: View {
                     .font(.title2)
                     .fontWeight(.semibold)
                 Spacer()
+                Button(action: { model.clearAll() }) {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.plain)
+                .help("Clear retained entries")
+                .disabled(model.offenders.isEmpty)
                 headerStatus
             }
             .padding(.horizontal, 16)
@@ -28,6 +43,14 @@ struct OffenderListView: View {
             } else {
                 offenderList
             }
+
+            Divider().padding(.top, 10)
+
+            historySection
+
+            Divider().padding(.top, 10)
+
+            footer
         }
         .frame(minWidth: 480, minHeight: 300)
     }
@@ -107,6 +130,8 @@ struct OffenderListView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button("Acknowledge") { model.acknowledge(entry.identity) }
+                .controlSize(.small)
             tagView(entry: entry, isWhitelisted: isWhitelisted)
         }
         .padding(.vertical, 4)
@@ -138,6 +163,89 @@ struct OffenderListView: View {
     private func formatMB(_ rssKB: Int) -> String {
         let mb = Double(rssKB) / 1024.0
         return String(format: "%.1f MB", mb)
+    }
+
+    // MARK: - History
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("History")
+                .font(.caption)
+                .fontWeight(.semibold)
+                .foregroundStyle(.secondary)
+            if model.history.isEmpty {
+                Text("No events yet")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(
+                            Array(model.history.prefix(Self.historyPreviewCount).enumerated()),
+                            id: \.offset
+                        ) { _, entry in
+                            historyRow(entry)
+                        }
+                        if model.history.count > Self.historyPreviewCount {
+                            Text("+\(model.history.count - Self.historyPreviewCount) older events")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 110)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func historyRow(_ entry: EventLog.Entry) -> some View {
+        HStack(spacing: 8) {
+            Text(Self.timeFormatter.string(from: entry.at))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Text(Self.kindLabel(entry.kind))
+                .font(.caption)
+                .fontWeight(.medium)
+            if let detail = entry.detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+
+    private static func kindLabel(_ kind: EventLog.Kind) -> String {
+        switch kind {
+        case .flag: return "flagged"
+        case .unflag: return "cleared below threshold"
+        case .killRequested: return "kill requested"
+        case .killConfirmed: return "kill confirmed"
+        case .killDone: return "killed"
+        case .killFailed: return "kill failed"
+        case .whitelistAdded: return "whitelisted"
+        case .whitelistRemoved: return "whitelist removed"
+        case .acknowledged: return "acknowledged"
+        case .cleared: return "list cleared"
+        }
+    }
+
+    // MARK: - Footer
+
+    private var footer: some View {
+        Toggle("Sticky retention", isOn: Binding(
+            get: { model.stickyEnabled },
+            set: { model.setStickyEnabled($0) }
+        ))
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 }
 
