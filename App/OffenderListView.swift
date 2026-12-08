@@ -130,6 +130,11 @@ struct OffenderListView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button(action: { model.toggleWhitelist(key) }) {
+                Image(systemName: isWhitelisted ? "shield.lefthalf.fill" : "shield")
+            }
+            .buttonStyle(.plain)
+            .help(isWhitelisted ? "Remove from whitelist" : "Add to whitelist")
             Button("Acknowledge") { model.acknowledge(entry.identity) }
                 .controlSize(.small)
             tagView(entry: entry, isWhitelisted: isWhitelisted)
