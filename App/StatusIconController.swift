@@ -46,23 +46,43 @@ final class StatusIconController {
         let tooltip: String
         if isFailure {
             symbol = failureSymbol
-            tint = NSColor.systemYellow
+            tint = NSColor(srgbRed: 1.0, green: 0.8, blue: 0.0, alpha: 1)
             tooltip = "procwatch — collection failing · click to view"
         } else if isActive {
             symbol = activeSymbol
-            tint = NSColor.systemOrange
+            tint = NSColor(srgbRed: 1.0, green: 0.584, blue: 0.0, alpha: 1) // #ff9500
             tooltip = "procwatch — offenders detected · click to view"
         } else {
             symbol = passiveSymbol
-            tint = NSColor.tertiaryLabelColor
+            // Baked tints can't adapt on their own; re-check the appearance
+            // each tick (AppModel assigns isActive/isFailure every second,
+            // which re-runs update), so a light/dark switch lands within 1s.
+            let appearance = button.effectiveAppearance.name
+            let isDark = appearance == .darkAqua || appearance == .vibrantDark
+            tint = isDark ? NSColor(white: 0.85, alpha: 1) : NSColor(white: 0.45, alpha: 1)
             tooltip = "procwatch — click to view"
         }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "procwatch")
-        image?.isTemplate = true
-        button.image = image
-        button.contentTintColor = tint
+        applyIcon(symbol: symbol, tint: tint)
         button.appearsDisabled = false
         button.toolTip = tooltip
+    }
+
+    /// Bake the tint into the pixels: NSStatusBarButton ignores
+    /// `contentTintColor` for template images and renders them system-black,
+    /// so the color has to live in the image itself (isTemplate = false).
+    private func applyIcon(symbol: String, tint: NSColor) {
+        guard let base = NSImage(systemSymbolName: symbol,
+                                 accessibilityDescription: "procwatch") else { return }
+        let size = base.size
+        let image = NSImage(size: size)
+        image.lockFocus()
+        base.draw(at: .zero, from: NSRect(origin: .zero, size: size),
+                  operation: .sourceOver, fraction: 1)
+        tint.set()
+        NSRect(origin: .zero, size: size).fill(using: .sourceAtop)
+        image.unlockFocus()
+        image.isTemplate = false
+        button.image = image
     }
 
     /// Pop up a context menu below the status button (right-click path).
