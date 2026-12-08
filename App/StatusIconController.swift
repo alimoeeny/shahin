@@ -29,6 +29,9 @@ final class StatusIconController {
         button = statusItem.button!
         button.target = nil
         button.action = action
+        // Right-click must reach the action too; the click handler dispatches
+        // left vs right (window toggle vs quit menu).
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         update()
     }
 
@@ -60,6 +63,14 @@ final class StatusIconController {
         button.contentTintColor = tint
         button.appearsDisabled = false
         button.toolTip = tooltip
+    }
+
+    /// Pop up a context menu below the status button (right-click path).
+    func showMenu(_ menu: NSMenu) {
+        guard let button = statusItem.button else { return }
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: 0, y: button.bounds.height + 4),
+                   in: button)
     }
 
     func remove() {

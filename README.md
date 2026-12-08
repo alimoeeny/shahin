@@ -92,20 +92,28 @@ Window controls:
 - **Trash (header)** — clears all retained entries (no confirmation).
 - **Sticky retention (footer switch)** — when off, resolved entries disappear
   immediately and the list shows live offenders only.
+- **Open at login (footer switch)** — registers/unregisters the app as a login
+  item (macOS `SMAppService`; appears in System Settings → General → Login
+  Items). The toggle mirrors the real registration state.
 - **History** — newest-first event log (flag/unflag, kill, whitelist,
   acknowledge/cleared), capped at 200 entries; the window previews the 15
   most recent.
 
 The app is menu-bar-only (`LSUIElement`, no Dock icon). Icon states:
 
-| State                              | Symbol                          | Tint   |
-|------------------------------------|----------------------------------|--------|
-| Idle (nothing misbehaving)         | `waveform`                       | quiet  |
-| Offenders flagged                  | `waveform.circle.fill`           | orange |
-| Collection failing                 | `exclamationmark.triangle.fill`  | yellow |
+| State                      | Symbol                          | Tint   |
+|------------------------------|-----------------------------------|---------|
+| Idle (nothing misbehaving) | `waveform`                      | quiet  |
+| Offenders flagged          | `waveform.circle.fill`          | orange |
+| Collection failing         | `exclamationmark.triangle.fill` | yellow |
 
-Note: no menubar menu or quit control is wired yet — quit the process (e.g.
-`kill` or force-quit from Activity Monitor). The window hides when closed.
+Right-click (or control-click) the menubar icon for a **Quit procwatch**
+menu; left-click keeps toggling the window. The window hides when closed.
+
+The Finder/bundle icon is generated, not hand-drawn: `swift
+Scripts/make-app-icon.swift` renders a charcoal rounded square with the
+orange waveform glyph into `Resources/AppIcon.icns` (committed; re-run only
+to change the design).
 
 ## Project layout
 

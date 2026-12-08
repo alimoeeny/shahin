@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 import ProcWatchCore
 
@@ -26,6 +27,7 @@ final class AppModel: ObservableObject {
     @Published var collectionFailed = false
     @Published var lastScanAt: Date? = nil
     @Published var pendingKill: StickyRetention.Entry? = nil
+    @Published var launchAtLogin = false
 
     private var menubarIcon: StatusIconController?
     private var window: NSWindow?
@@ -42,6 +44,7 @@ final class AppModel: ObservableObject {
 
     func start() {
         attachIcon()
+        syncLaunchAtLogin()
         runTick()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.runTick() }
@@ -73,7 +76,22 @@ final class AppModel: ObservableObject {
     }
 
     @objc private func menubarClicked() {
-        toggleWindow()
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            showQuitMenu()
+        } else {
+            toggleWindow()
+        }
+    }
+
+    private func showQuitMenu() {
+        let menu = NSMenu()
+        let quitItem = menu.addItem(withTitle: "Quit procwatch", action: #selector(quitApp), keyEquivalent: "")
+        quitItem.target = self
+        menubarIcon?.showMenu(menu)
+    }
+
+    @objc func quitApp() {
+        NSApp.terminate(nil)
     }
 
     func toggleWindow() {
@@ -171,6 +189,27 @@ final class AppModel: ObservableObject {
         eventLog.record(.cleared)
         offenders = retention.entries
         history = eventLog.entries
+    }
+
+    // MARK: - Launch at login
+
+    /// Mirror the real registration state (the OS is the source of truth).
+    func syncLaunchAtLogin() {
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            // Registration failed (e.g. unsigned/unstable bundle location):
+            // snap the toggle back to the real state instead of lying.
+        }
+        syncLaunchAtLogin()
     }
 
     // MARK: - Kill flow

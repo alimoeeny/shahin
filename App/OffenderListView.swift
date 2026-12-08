@@ -255,10 +255,17 @@ struct OffenderListView: View {
     // MARK: - Footer
 
     private var footer: some View {
-        Toggle("Sticky retention", isOn: Binding(
-            get: { model.stickyEnabled },
-            set: { model.setStickyEnabled($0) }
-        ))
+        HStack(spacing: 20) {
+            Toggle("Sticky retention", isOn: Binding(
+                get: { model.stickyEnabled },
+                set: { model.setStickyEnabled($0) }
+            ))
+            Toggle("Open at login", isOn: Binding(
+                get: { model.launchAtLogin },
+                set: { model.setLaunchAtLogin($0) }
+            ))
+            Spacer()
+        }
         .toggleStyle(.switch)
         .controlSize(.small)
         .padding(.horizontal, 16)
