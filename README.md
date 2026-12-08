@@ -65,13 +65,32 @@ swift test
 ## Menu bar app
 
 A passive macOS menubar app built from the same `ProcWatchCore` library.
-Click the menubar icon to open the offender window — live offender list with
-scan status, and event history (when available; currently live list only).
+Click the menubar icon to open the offender window: the live (and sticky-
+retained) offender list with scan status, per-offender controls, and an
+event history.
 
 ```bash
 ./Scripts/package-app.sh   # swift build (release) + .build/procwatch.app
 open .build/procwatch.app
 ```
+
+Window controls:
+
+- **Offender rows** — command, pid, cpu/rss, and a `resolved`/`whitelisted`
+  tag. Active rows additionally offer **Kill** (✗), **Whitelist** (shield),
+  and **Acknowledge** buttons.
+- **Kill** — confirmation sheet, then SIGTERM → 5s grace → SIGKILL only if
+  the process is still alive. Outcomes are recorded in the history.
+- **Whitelist** — whitelisted processes stay visible but never activate the
+  icon and produce no flag events.
+- **Acknowledge** — removes the entry (an active offender may reappear on the
+  next tick if it is still misbehaving).
+- **Trash (header)** — clears all retained entries (no confirmation).
+- **Sticky retention (footer switch)** — when off, resolved entries disappear
+  immediately and the list shows live offenders only.
+- **History** — newest-first event log (flag/unflag, kill, whitelist,
+  acknowledge/cleared), capped at 200 entries; the window previews the 15
+  most recent.
 
 The app is menu-bar-only (`LSUIElement`, no Dock icon). Icon states:
 
@@ -87,9 +106,11 @@ Note: no menubar menu or quit control is wired yet — quit the process (e.g.
 ## Project layout
 
 - `Sources/ProcWatchCore/` — shared library (CLI + menubar app): `Models`,
-  `MetricsCollector` (ps), `WindowTracker`, `MemoryParser`, `Reporter`
+  `MetricsCollector` (ps), `WindowTracker`, `MemoryParser`, `Reporter`,
+  `StickyRetention`, `EventLog`, `Whitelist`, `MenubarState`, `Transitions`,
+  `ProcessKiller`
 - `App/` — menubar app: `main.swift` (NSApplication), `AppModel`,
-  `StatusIconController` (NSStatusItem), `OffenderListView`
+  `StatusIconController` (NSStatusItem), `OffenderListView`, `KillDialog`
 - `Sources/ProcWatchCLI/` — entry point (argument parsing, run loop)
 - `Tests/ProcWatchCoreTests/` — unit tests for window/fraction logic, parsing
 - `plan.md` — design, decisions, milestones
