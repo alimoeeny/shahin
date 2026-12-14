@@ -1,3 +1,6 @@
-*.DS_Store
-.worktrees/
-.superpowers/
+.build/
+*.png
+*.profraw
+DerivedData/
+.DS_Store
+
