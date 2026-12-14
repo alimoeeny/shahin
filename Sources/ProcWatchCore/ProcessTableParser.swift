@@ -1,13 +1,13 @@
 import Foundation
 
 /// Parses the output of:
-///   ps -A -o pid=,ppid=,pcpu=,rss=,lstart=,command=
+///   ps -A -o pid=,ppid=,pcpu=,rss=,tty=,lstart=,command=
 /// e.g.:
-///     1     0   0.7  28208 Mon Nov 30 11:24:50 2026     /sbin/launchd
+///     1     0   0.7  28208 ?? Mon Nov 30 11:24:50 2026     /sbin/launchd
 ///
 /// Layout (whitespace-separated):
-///   pid ppid pcpu rss lstart(5 tokens) command(rest of line)
-/// The command may itself contain spaces, so everything after the 4 numeric
+///   pid ppid pcpu rss tty lstart(5 tokens) command(rest of line)
+/// The command may itself contain spaces, so everything after the 5 leading
 /// columns and the 5 lstart tokens is treated as the command. The lstart
 /// field is never parsed into a date; it is only used as part of the
 /// process identity.
@@ -25,16 +25,15 @@ public enum ProcessTableParser {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return nil }
 
-        // Numeric columns: pid ppid pcpu rss
-        let headParts = trimmed.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
-        guard headParts.count >= 4 else { return nil }
+        let headParts = trimmed.split(separator: " ", maxSplits: 5, omittingEmptySubsequences: true)
+        guard headParts.count == 6 else { return nil }
         guard let pid = Int(headParts[0]),
               let ppid = Int(headParts[1]),
               let cpu = Double(headParts[2]),
               let rss = Int(headParts[3]) else { return nil }
 
-        // Everything remaining after the 4 numeric columns.
-        let rest = String(headParts[4])
+        let terminal = headParts[4] == "??" ? nil : String(headParts[4])
+        let rest = String(headParts[5])
         let restTokens = rest.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
 
         let lstart: String
@@ -53,6 +52,6 @@ public enum ProcessTableParser {
 
         guard !command.isEmpty else { return nil }
 
-        return ProcessSnapshot(pid: pid, ppid: ppid, cpuPercent: cpu, rssKB: rss, command: command, startedAt: lstart)
+        return ProcessSnapshot(pid: pid, ppid: ppid, cpuPercent: cpu, rssKB: rss, command: command, startedAt: lstart, terminal: terminal)
     }
 }

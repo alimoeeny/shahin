@@ -110,7 +110,11 @@ struct OffenderListView: View {
     private var offenderList: some View {
         List {
             ForEach(model.offenders) { entry in
-                offenderRow(entry)
+                VStack(alignment: .leading, spacing: 4) {
+                    offenderRow(entry)
+                    ProcessDetailsControl(entry: entry, terminal: model.terminals[entry.identity])
+                }
+                .listRowBackground(entry.isActive ? nil : Color.gray.opacity(0.15))
             }
         }
         .listStyle(.inset)
@@ -126,9 +130,14 @@ struct OffenderListView: View {
                 HStack(spacing: 6) {
                     Text(entry.command)
                         .fontWeight(.medium)
-                    Text("pid \(entry.pid)")
+                    Text("PID \(entry.pid, format: .number.grouping(.never))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let terminal = model.terminals[entry.identity] {
+                        Text(terminal)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Text("\(String(format: "%.1f", entry.cpuPercent))% cpu   \(formatMB(entry.rssKB))")
                     .font(.caption)

@@ -20,6 +20,7 @@ private final class WindowDelegate: NSObject, NSWindowDelegate {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var offenders: [StickyRetention.Entry] = []
+    private(set) var terminals: [String: String] = [:]
     @Published var history: [EventLog.Entry] = []
     @Published var isMenubarActive = false
     @Published var stickyEnabled = true
@@ -77,14 +78,17 @@ final class AppModel: ObservableObject {
 
     @objc private func menubarClicked() {
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
-            showQuitMenu()
+            showContextMenu()
         } else {
             toggleWindow()
         }
     }
 
-    private func showQuitMenu() {
+    private func showContextMenu() {
         let menu = NSMenu()
+        let openItem = menu.addItem(withTitle: "Open", action: #selector(showWindow), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(.separator())
         let quitItem = menu.addItem(withTitle: "Quit procwatch", action: #selector(quitApp), keyEquivalent: "")
         quitItem.target = self
         menubarIcon?.showMenu(menu)
@@ -95,19 +99,22 @@ final class AppModel: ObservableObject {
     }
 
     func toggleWindow() {
-        if let window, window.isVisible {
+        if let window, window.isVisible, window.isKeyWindow, NSApp.isActive {
             window.orderOut(nil)
         } else {
             showWindow()
         }
     }
 
-    private func showWindow() {
-        if let window = window {
-            window.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate(ignoringOtherApps: true)
-            return
-        }
+    @objc private func showWindow() {
+        let window = self.window ?? makeWindow()
+        self.window = window
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWindow() -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 620, height: 420),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -121,10 +128,8 @@ final class AppModel: ObservableObject {
         let hosting = NSHostingView(rootView: OffenderListView(model: self))
         hosting.frame = window.contentView?.bounds ?? hosting.frame
         window.contentView = hosting
-        window.makeKeyAndOrderFront(nil)
         windowDelegate.model = self
-        self.window = window
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        return window
     }
 
     // MARK: - Tick
@@ -163,6 +168,11 @@ final class AppModel: ObservableObject {
             menubarIcon?.isActive = isMenubarActive
             menubarIcon?.isFailure = false
 
+            let retained = Set(retention.entries.map(\.identity))
+            terminals = terminals.filter { retained.contains($0.key) }
+            for process in snapshots where retained.contains(process.identityKey) {
+                terminals[process.identityKey] = process.terminal
+            }
             offenders = retention.entries
             history = eventLog.entries
         } catch {

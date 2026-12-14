@@ -28,7 +28,7 @@ public final class MetricsCollector {
     public func collect() throws -> [ProcessSnapshot] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-A", "-o", "pid=,ppid=,pcpu=,rss=,lstart=,command="]
+        process.arguments = ["-Aww", "-o", "pid=,ppid=,pcpu=,rss=,tty=,lstart=,command="]
 
         let pipe = Pipe()
         process.standardOutput = pipe

@@ -4,6 +4,7 @@ import Foundation
 public struct ProcessSnapshot: Equatable, Sendable {
     public let pid: Int
     public let ppid: Int
+    public let terminal: String?
     public let cpuPercent: Double
     public var rssKB: Int
     public let command: String
@@ -15,9 +16,10 @@ public struct ProcessSnapshot: Equatable, Sendable {
     /// a process exits, so PID alone is not a reliable key.
     public var identityKey: String { "\(pid)@\(startedAt)" }
 
-    public init(pid: Int, ppid: Int, cpuPercent: Double, rssKB: Int, command: String, startedAt: String) {
+    public init(pid: Int, ppid: Int, cpuPercent: Double, rssKB: Int, command: String, startedAt: String, terminal: String? = nil) {
         self.pid = pid
         self.ppid = ppid
+        self.terminal = terminal
         self.cpuPercent = cpuPercent
         self.rssKB = rssKB
         self.command = command
