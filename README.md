@@ -95,6 +95,12 @@ Window controls:
 - **Open at login (footer switch)** — registers/unregisters the app as a login
   item (macOS `SMAppService`; appears in System Settings → General → Login
   Items). The toggle mirrors the real registration state.
+- **Show process details (per-row disclosure)** — expands parent, terminal,
+  working directory and child processes for the offender. For active
+  offenders on a tty, the row also shows the **tmux pane** (`session:window.pane`)
+  when found. The tmux lookup only checks the default tmux socket and tmux
+  in `/opt/homebrew/bin`, `/usr/local/bin` or `/opt/local/bin`; otherwise
+  nothing is shown.
 - **History** — newest-first event log (flag/unflag, kill, whitelist,
   acknowledge/cleared), capped at 200 entries; the window previews the 15
   most recent.
@@ -120,14 +126,18 @@ to change the design).
 - `Sources/ProcWatchCore/` — shared library (CLI + menubar app): `Models`,
   `MetricsCollector` (ps), `WindowTracker`, `MemoryParser`, `Reporter`,
   `StickyRetention`, `EventLog`, `Whitelist`, `MenubarState`, `Transitions`,
-  `ProcessKiller`
+  `ProcessKiller`, `ProcessContext`, `TmuxPane`
 - `App/` — menubar app: `main.swift` (NSApplication), `AppModel`,
-  `StatusIconController` (NSStatusItem), `OffenderListView`, `KillDialog`
+  `StatusIconController` (NSStatusItem), `OffenderListView`, `KillDialog`,
+  `ProcessDetailsView`
 - `Sources/ProcWatchCLI/` — entry point (argument parsing, run loop)
 - `Tests/ProcWatchCoreTests/` — unit tests for window/fraction logic, parsing
+- `PRODUCT.md`, `DESIGN.md` — product spec (source of truth) and visual design
 - `plan.md` — design, decisions, milestones
 
 ## Roadmap
 
 See `plan.md` §7: M1 CLI MVP (done), M2 tests/polish (in progress), M3 menubar
-app (in progress), M4 GPU tracking.
+app (in progress: offender window, kill/whitelist/acknowledge, history, process
+details are in; no notifications or dock icon by design, per `PRODUCT.md`),
+M4 GPU tracking (future).
