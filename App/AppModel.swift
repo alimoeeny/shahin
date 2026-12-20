@@ -43,7 +43,22 @@ final class AppModel: ObservableObject {
 
     // MARK: - Lifecycle
 
+    private let defaults = UserDefaults.standard
+
+    private func loadSettings() {
+        let settings = PersistedSettings.decode(defaults.data(forKey: PersistedSettings.defaultsKey))
+        whitelisted = settings.whitelist
+        stickyEnabled = settings.stickyEnabled
+        retention.setEnabled(settings.stickyEnabled)
+    }
+
+    private func saveSettings() {
+        let settings = PersistedSettings(whitelist: whitelisted, stickyEnabled: stickyEnabled)
+        defaults.set(settings.encode(), forKey: PersistedSettings.defaultsKey)
+    }
+
     func start() {
+        loadSettings()
         attachIcon()
         syncLaunchAtLogin()
         runTick()
@@ -236,6 +251,11 @@ final class AppModel: ObservableObject {
         guard let entry = pendingKill else { return }
         pendingKill = nil
         eventLog.record(.killRequested, identity: entry.identity, detail: entry.command)
+        guard ProcessIdentity.verify(pid: entry.pid, startedAt: entry.startedAt, collect: { try collector.collect() }) else {
+            eventLog.record(.killFailed, identity: entry.identity, detail: ProcessIdentity.changedMessage)
+            history = eventLog.entries
+            return
+        }
         guard ProcessKiller.terminate(pid: entry.pid) else {
             eventLog.record(.killFailed, identity: entry.identity,
                             detail: "SIGTERM not delivered (process gone or not permitted)")
@@ -244,23 +264,29 @@ final class AppModel: ObservableObject {
         }
         eventLog.record(.killConfirmed, identity: entry.identity, detail: "SIGTERM delivered")
         history = eventLog.entries
-        scheduleKillGrace(pid: entry.pid, identity: entry.identity)
+        scheduleKillGrace(pid: entry.pid, startedAt: entry.startedAt, identity: entry.identity)
     }
 
     /// 5s grace: SIGKILL only while the process is still alive. One-shot timer;
     /// it dies with the app if the app terminates first, so it needs no tracking.
-    private func scheduleKillGrace(pid: Int, identity: String) {
+    private func scheduleKillGrace(pid: Int, startedAt: String, identity: String) {
         let graceTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if ProcessKiller.isAlive(pid: pid) {
+                    // PID may have been reused during the grace period: re-verify.
+                    guard ProcessIdentity.verify(pid: pid, startedAt: startedAt, collect: { try self.collector.collect() }) else {
+                        self.eventLog.record(.killFailed, identity: identity, detail: ProcessIdentity.changedMessage)
+                        self.history = self.eventLog.entries
+                        return
+                    }
                     let forced = ProcessKiller.forceKill(pid: pid)
                     self.eventLog.record(forced ? .killDone : .killFailed, identity: identity,
                                          detail: forced ? "SIGKILL after grace" : "SIGKILL not delivered")
                 } else {
                     self.eventLog.record(.killDone, identity: identity, detail: "SIGTERM")
                 }
-                self.history = eventLog.entries
+                self.history = self.eventLog.entries
             }
         }
         RunLoop.main.add(graceTimer, forMode: .common)
@@ -270,6 +296,7 @@ final class AppModel: ObservableObject {
         stickyEnabled = enabled
         retention.setEnabled(enabled)
         offenders = retention.entries
+        saveSettings()
     }
 
     func toggleWhitelist(_ key: String) {
@@ -293,6 +320,7 @@ final class AppModel: ObservableObject {
         }
         menubarIcon?.isActive = isMenubarActive
 
+        saveSettings()
         offenders = retention.entries
         history = eventLog.entries
     }
