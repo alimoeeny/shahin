@@ -24,8 +24,9 @@ past window exceeded the metric's threshold**.
   99.4% ≥ 90% → misbehaving, even though one sample broke the streak.
 
 Out of scope for MVP (planned later): GPU tracking, disk I/O, network usage,
-per-user filtering, history/trend charts, alerting/notifications, per-parent
-rolled-up totals.
+per-user filtering, history/trend charts, per-parent rolled-up totals.
+Alerting/notifications are not planned: `PRODUCT.md` limits alerts to the
+menubar active state.
 
 ## 3. Tech choices
 - **Language / toolchain:** Swift 5.9+, Swift Package Manager (SPM).
@@ -128,25 +129,36 @@ procwatch --version
   window accumulation/fraction/exit logic.
 - **M2:** tests + docs + polish (colors, verbose/compact mode, `--once`,
   robust `ps` parsing for edge cases).
-- **M3 (GUI):** SwiftUI app importing `ProcWatchCore`, live list,
-  window-aging display, alerts (macOS notification + dock icon).
+- **M3 (GUI):** menubar app importing `ProcWatchCore`: live offender list,
+  sticky retention, acknowledge/whitelist/kill, event history, process
+  details (parent, terminal, tmux pane, cwd, children). **In progress.**
+  Per `PRODUCT.md` (source of truth) the only alert is the menubar icon's
+  active state: **no** macOS notifications, dock icon/badge or toasts. The
+  earlier "alerts (macOS notification + dock icon)" item was removed from M3
+  to resolve that conflict.
 - **M4 (future):** GPU tracking, once a reliable per-process source is found
-  (see §8).
+  (see §8). Notification alerts, if ever wanted, would require a change to
+  `PRODUCT.md` first.
 
 ## 8. Open questions / future work
 1. **GPU data source.** No `ps`-equivalent exposes per-process GPU utilization
    on macOS. Options: (a) defer (recommended), (b) best-effort `ioreg` /
    IOAccelerator parsing (unreliable per-process), (c) root-only
-   `powermetrics` (violates §5.6). Awaits a decision before any GPU code.
+   `powermetrics` (violates §5.6). **Decision in effect: (a) defer** (M4);
+   still open for a future source.
 2. **Memory threshold expression.** Absolute RSS (e.g. `2G`) vs percentage of
-   system RAM. Plan assumes absolute RSS; revisit once we have field data.
+   system RAM. **Resolved:** absolute RSS, as implemented (`--memory-threshold`);
+   revisit only with field data.
 3. Should child processes roll up under their parent, or stay per-process?
-   (MVP: per-process.)
+   **Resolved (for now):** stay per-process; the menubar details view lists a
+   process's parent and children for context.
 4. When to add disk I/O / network tracking? (Proposed: after M1 ships.)
 5. Notifications (macOS notification when a process crosses the fraction
-   threshold) — M1 or M3? (Proposed: M3.)
+   threshold) — M1 or M3? **Resolved: neither.** `PRODUCT.md` (and
+   `DESIGN.md`) specify no alerts beyond the menubar active state; no
+   notifications or dock icon (the app is `LSUIElement`/accessory).
 6. Do we need continuity of windows across tool restarts (state file)?
-   (MVP: no.)
+   **Resolved (MVP): no.** Window state is in-memory only.
 7. Should the GUI be a standalone app target in the same SPM package, or a
    separate Xcode project? **Resolved 2026-12-04:** same SPM package,
    `ProcWatchApp` executable target. `Scripts/package-app.sh` assembles the
