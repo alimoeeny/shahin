@@ -73,9 +73,9 @@ event history.
 ./Scripts/package-app.sh   # swift build (release) + .build/procwatch.app
 open .build/procwatch.app
 
-# Optional: install system-wide
-cp -R .build/procwatch.app /Applications/ProcWatch.app
-open /Applications/ProcWatch.app
+# Install to /Applications, or update the installed copy. Builds whatever is
+# checked out, so it also works for trying a pull request.
+./Scripts/install.sh
 ```
 
 Window controls:
