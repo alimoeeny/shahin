@@ -19,6 +19,12 @@ private final class WindowDelegate: NSObject, NSWindowDelegate {
 /// Everything is @MainActor-isolated; the collection timer fires on the main run loop.
 @MainActor
 final class AppModel: ObservableObject {
+    let versionLabel: String? = {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              !version.isEmpty else { return nil }
+        return "Version \(version)"
+    }()
+
     @Published var offenders: [StickyRetention.Entry] = []
     private(set) var terminals: [String: String] = [:]
     @Published var history: [EventLog.Entry] = []
@@ -101,6 +107,11 @@ final class AppModel: ObservableObject {
 
     private func showContextMenu() {
         let menu = NSMenu()
+        if let versionLabel {
+            let versionItem = menu.addItem(withTitle: versionLabel, action: nil, keyEquivalent: "")
+            versionItem.isEnabled = false
+            menu.addItem(.separator())
+        }
         let openItem = menu.addItem(withTitle: "Open", action: #selector(showWindow), keyEquivalent: "")
         openItem.target = self
         menu.addItem(.separator())
