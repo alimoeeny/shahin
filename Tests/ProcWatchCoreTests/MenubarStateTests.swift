@@ -46,4 +46,40 @@ final class MenubarStateTests: XCTestCase {
         XCTAssertTrue(MenubarState.isActive(misbehaving: [proc], whitelisted: ["app.py"]))
         XCTAssertFalse(MenubarState.isActive(misbehaving: [proc], whitelisted: ["python3"]))
     }
+
+    func testAcknowledgedIdentityDoesNotLightIcon() {
+        let proc = makeTracked(identity: "4242@start-a", command: "llama.cpp-server")
+
+        XCTAssertFalse(MenubarState.isActive(misbehaving: [proc], whitelisted: [],
+                                             acknowledged: [proc.identity]))
+    }
+
+    func testAcknowledgedOneOfManyStillLightsIcon() {
+        let acknowledged = makeTracked(identity: "4242@start-a", command: "llama.cpp-server")
+        let other = makeTracked(identity: "4243@start-b", command: "llama.cpp-server")
+
+        XCTAssertTrue(MenubarState.isActive(misbehaving: [acknowledged, other], whitelisted: [],
+                                            acknowledged: [acknowledged.identity]))
+    }
+
+    func testAcknowledgementIsIdentityScopedNotCommandScoped() {
+        let acknowledged = makeTracked(identity: "4242@start-a", command: "llama.cpp-server")
+        let sameName = makeTracked(identity: "4243@start-b", command: "llama.cpp-server")
+
+        // Same command, different pid/start time: not suppressed.
+        XCTAssertTrue(MenubarState.isActive(misbehaving: [sameName], whitelisted: [],
+                                            acknowledged: [acknowledged.identity]))
+    }
+
+    func testRecoveredThenReFlaggedIdentityLightsIconAgain() {
+        let proc = makeTracked(identity: "4242@start-a", command: "llama.cpp-server")
+
+        // While acknowledged and still misbehaving: quiet.
+        XCTAssertFalse(MenubarState.isActive(misbehaving: [proc], whitelisted: [],
+                                             acknowledged: [proc.identity]))
+        // After recovery the acknowledgement is forgotten (StickyRetention
+        // prunes it), so a later re-flag lights the icon again.
+        XCTAssertTrue(MenubarState.isActive(misbehaving: [proc], whitelisted: [],
+                                            acknowledged: []))
+    }
 }

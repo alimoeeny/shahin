@@ -35,6 +35,15 @@ public struct StickyRetention {
     public private(set) var entries: [Entry] = []
     public private(set) var isEnabled: Bool
 
+    /// Identities (pid + start time) acknowledged while still misbehaving.
+    /// They are hidden from `entries` and must not light the menubar icon for
+    /// as long as they keep misbehaving. An identity is forgotten as soon as
+    /// it leaves the misbehaving list (it recovered or exited), so a later
+    /// re-flag shows up as new. In-memory only: never persisted, so a restart
+    /// forgets every acknowledgement. Keyed by identity, not command, so other
+    /// processes with the same name are unaffected.
+    public private(set) var acknowledged: Set<String> = []
+
     public init(isEnabled: Bool = true) { self.isEnabled = isEnabled }
 
     /// Enabling flips the flag only — previously-resolved entries do NOT
@@ -49,11 +58,16 @@ public struct StickyRetention {
 
     /// Re-apply the live misbehaving list. Live processes upsert their entry;
     /// entries missing from the list become resolved (when retention is on)
-    /// or are dropped (when retention is off).
+    /// or are dropped (when retention is off). Acknowledged identities are
+    /// skipped while they stay misbehaving and forgotten once they leave it.
     public mutating func apply(_ misbehaving: [TrackedProcess], now: Date = Date()) {
         let live = Set(misbehaving.map { $0.identity })
 
-        for proc in misbehaving {
+        // Forget acknowledgements for processes that recovered or exited:
+        // only identities still misbehaving stay suppressed.
+        acknowledged.formIntersection(live)
+
+        for proc in misbehaving where !acknowledged.contains(proc.identity) {
             if let idx = entries.firstIndex(where: { $0.identity == proc.identity }) {
                 var entry = entries[idx]
                 entry.pid = proc.pid
@@ -93,10 +107,28 @@ public struct StickyRetention {
         }
     }
 
+    /// Hide the entry. When the entry is still active (the process is still
+    /// misbehaving), keep it hidden for as long as it stays misbehaving; the
+    /// suppression is dropped as soon as it recovers or exits, so a later
+    /// re-flag shows up as new. Acknowledging an already-resolved entry only
+    /// removes it — the process has recovered, so nothing is suppressed.
     public mutating func acknowledge(_ identity: String) {
+        let wasActive = entries.contains { $0.identity == identity && $0.isActive }
+        entries.removeAll { $0.identity == identity }
+        if wasActive {
+            acknowledged.insert(identity)
+        }
+    }
+
+    /// Drop the entry without suppressing the identity. Used when a kill
+    /// completes: the row goes away without another click, and a process that
+    /// somehow survives the kill and keeps misbehaving is shown again honestly.
+    public mutating func remove(_ identity: String) {
         entries.removeAll { $0.identity == identity }
     }
 
+    /// Clears retained entries. Acknowledgement suppression is independent of
+    /// the retained list and survives until the process recovers or exits.
     public mutating func clear() {
         entries.removeAll()
     }
