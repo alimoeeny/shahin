@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Signal primitives for the kill flow. All functions are side-effecting and
 /// return whether the signal was delivered; they never throw.
