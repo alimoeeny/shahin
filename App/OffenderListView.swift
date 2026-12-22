@@ -24,6 +24,11 @@ struct OffenderListView: View {
                 Text("procwatch")
                     .font(.title2)
                     .fontWeight(.semibold)
+                if let versionLabel = model.versionLabel {
+                    Text(versionLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(action: { model.clearAll() }) {
                     Image(systemName: "trash")

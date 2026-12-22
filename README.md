@@ -113,8 +113,10 @@ The app is menu-bar-only (`LSUIElement`, no Dock icon). Icon states:
 | Offenders flagged          | `waveform.circle.fill`          | orange |
 | Collection failing         | `exclamationmark.triangle.fill` | yellow |
 
-Right-click (or control-click) the menubar icon for a **Quit procwatch**
-menu; left-click keeps toggling the window. The window hides when closed.
+The app version appears beside the procwatch heading in the main window and
+in the menubar icon’s context menu. Right-click (or control-click) the icon to
+see the version, **Open**, and **Quit procwatch**. Left-click keeps toggling
+the window; the window hides when closed.
 
 The Finder/bundle icon is generated, not hand-drawn: `swift
 Scripts/make-app-icon.swift` renders a charcoal rounded square with the
