@@ -88,8 +88,13 @@ project plist is fragile and could not be reliably verified there.
   shown in the list; active icon never fires for it.
 - Sticky list: optional, toggleable; flagged offender stays on the list
   after dropping below threshold until acknowledged (per-entry dismiss)
-  or the list is cleared. Re-flag of a dismissed offender adds/re-adds
-  it.
+  or the list is cleared. Acknowledging a still-misbehaving process hides
+  it and keeps it from lighting the icon for as long as that same process
+  (pid + start time) stays over the limit; once it recovers or exits the
+  acknowledgement is forgotten, so a later re-flag shows it as new. Other
+  processes with the same name are unaffected. Acknowledgements are
+  in-memory only (not kept across restarts). A completed kill removes the
+  row without another click.
 - Limit is experiment-driven; first candidate is `nice`/`renice`
   (lower scheduling priority). Ship it only if experiments help.
 - History is in-memory for now; persistence later.
@@ -107,9 +112,13 @@ project plist is fragile and could not be reliably verified there.
   retention. Retention is gated by an `isEnabled` flag. Handles:
   - first crossing → entry added (state `active`),
   - drop below threshold → entry stays, state `resolved` (if retained),
-  - acknowledge → entry removed,
-  - clear → all entries removed,
-  - re-flag of a dismissed entry → entry re-added (state `active`),
+  - acknowledge → entry removed; if it was still active, its identity is
+    suppressed (hidden, no icon) while it keeps misbehaving, and forgotten
+    once it leaves the misbehaving list (recovered or exited),
+  - kill completed → entry removed without suppression,
+  - clear → all entries removed (suppression survives until recovery/exit),
+  - re-flag of a dismissed entry → entry re-added (state `active`); a
+    suppressed identity is only re-added after it recovered in between,
   - disabled (toggle off) → behaves as live-only (no retention).
 - **Event log** (`EventLog`): in-memory ring buffer (keep last N events,
   N = 200 is fine) of typed events: `.flag`, `.unflag`, `.kill-requested`,
@@ -131,7 +140,8 @@ project plist is fragile and could not be reliably verified there.
     tripped, state (active/resolved), and per-entry controls:
     `Kill` (confirms, then signals), `Limit` (experimental, per the
     experiment path), `Whitelist` toggle (icon/state change),
-    `Acknowledge` (clears just this entry).
+    `Acknowledge` (hides this entry; a still-misbehaving process stays
+    hidden until it recovers).
   - **History** section: event log (newest first), with kill/whitelist
     outcomes visible.
   - **Footer/menubar toggle**: "Sticky retention" on/off switch.
