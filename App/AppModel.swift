@@ -188,7 +188,9 @@ final class AppModel: ObservableObject {
 
             previousIdentities = currentKeys
             retention.apply(result.misbehaving, now: now)
-            isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving, whitelisted: whitelisted)
+            isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving,
+                                                    whitelisted: whitelisted,
+                                                    acknowledged: retention.acknowledged)
             collectionFailed = false
             lastScanAt = now
             menubarIcon?.isActive = isMenubarActive
@@ -216,6 +218,7 @@ final class AppModel: ObservableObject {
     func acknowledge(_ identity: String) {
         retention.acknowledge(identity)
         eventLog.record(.acknowledged, identity: identity)
+        refreshIconFromEntries()
         offenders = retention.entries
         history = eventLog.entries
     }
@@ -294,13 +297,33 @@ final class AppModel: ObservableObject {
                     let forced = ProcessKiller.forceKill(pid: pid)
                     self.eventLog.record(forced ? .killDone : .killFailed, identity: identity,
                                          detail: forced ? "SIGKILL after grace" : "SIGKILL not delivered")
+                    if forced { self.completeKill(identity: identity) }
                 } else {
                     self.eventLog.record(.killDone, identity: identity, detail: "SIGTERM")
+                    self.completeKill(identity: identity)
                 }
                 self.history = self.eventLog.entries
             }
         }
         RunLoop.main.add(graceTimer, forMode: .common)
+    }
+
+    /// A completed kill removes the row without another click (U6).
+    private func completeKill(identity: String) {
+        retention.remove(identity)
+        terminals.removeValue(forKey: identity)
+        refreshIconFromEntries()
+        offenders = retention.entries
+    }
+
+    /// Icon state derived from the retained list: any active, non-whitelisted
+    /// entry lights the icon. Acknowledged identities are already absent from
+    /// the list, so they never light it.
+    private func refreshIconFromEntries() {
+        isMenubarActive = retention.entries.contains {
+            $0.isActive && !whitelisted.contains(Whitelist.key(for: $0.command))
+        }
+        menubarIcon?.isActive = isMenubarActive
     }
 
     func setStickyEnabled(_ enabled: Bool) {
@@ -326,10 +349,7 @@ final class AppModel: ObservableObject {
             eventLog.record(.whitelistRemoved, detail: key)
         }
 
-        isMenubarActive = retention.entries.contains {
-            $0.isActive && !whitelisted.contains(Whitelist.key(for: $0.command))
-        }
-        menubarIcon?.isActive = isMenubarActive
+        refreshIconFromEntries()
 
         saveSettings()
         offenders = retention.entries

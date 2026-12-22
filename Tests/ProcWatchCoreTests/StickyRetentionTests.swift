@@ -4,17 +4,20 @@ import XCTest
 final class StickyRetentionTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_783_000_000)
     private let t1 = Date(timeIntervalSince1970: 1_783_000_100)
+    private let t2 = Date(timeIntervalSince1970: 1_783_000_200)
 
     private func makeTracked(
         identity: String = "4242@Thu Nov 30 11:24:50 2026",
         pid: Int = 4242,
+        command: String = "llama.cpp-server",
+        startedAt: String = "Thu Nov 30 11:24:50 2026",
         rssKB: Int = 1000,
         cpu: Double = 95.0,
         isMisbehaving: Bool = true
     ) -> TrackedProcess {
         TrackedProcess(
-            identity: identity, pid: pid, command: "llama.cpp-server",
-            startedAt: "Thu Nov 30 11:24:50 2026", rssKB: rssKB, cpuPercent: cpu,
+            identity: identity, pid: pid, command: command,
+            startedAt: startedAt, rssKB: rssKB, cpuPercent: cpu,
             cpuSamples: 180, cpuOver: 180, memorySamples: 180, memoryOver: 0,
             isMisbehaving: isMisbehaving
         )
@@ -97,19 +100,139 @@ final class StickyRetentionTests: XCTestCase {
         XCTAssertTrue(retention.entries.isEmpty)
     }
 
-    func testReFlagAfterAcknowledgeReaddsWithFreshTimestamp() {
+    func testAcknowledgeHidesLiveOffenderWhileItStaysMisbehaving() {
         var retention = StickyRetention()
         let proc = makeTracked()
 
         retention.apply([proc], now: t0)
         retention.acknowledge(proc.identity)
+
+        XCTAssertTrue(retention.entries.isEmpty)
+        XCTAssertEqual(retention.acknowledged, [proc.identity])
+
+        // Still over the limit on later ticks: the row must not come back.
         retention.apply([proc], now: t1)
+        retention.apply([proc], now: t2)
+
+        XCTAssertTrue(retention.entries.isEmpty)
+        XCTAssertEqual(retention.acknowledged, [proc.identity])
+    }
+
+    func testRecoveryThenReFlagShowsAsNew() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        retention.apply([proc], now: t0)
+        retention.acknowledge(proc.identity)
+        retention.apply([proc], now: t1)   // still bad: hidden
+        retention.apply([], now: t2)       // recovered: acknowledgement forgotten
+
+        XCTAssertTrue(retention.acknowledged.isEmpty)
+
+        retention.apply([proc], now: t2)   // misbehaves again later
 
         XCTAssertEqual(retention.entries.count, 1)
         let entry = retention.entries[0]
-        XCTAssertEqual(entry.firstSeenAt, t1)
-        XCTAssertEqual(entry.lastActiveAt, t1)
+        XCTAssertEqual(entry.firstSeenAt, t2)
+        XCTAssertEqual(entry.lastActiveAt, t2)
         XCTAssertTrue(entry.isActive)
+    }
+
+    func testAcknowledgeResolvedRowDoesNotSuppressLaterReFlag() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        retention.apply([proc], now: t0)
+        retention.apply([], now: t1)       // resolved, still retained
+        retention.acknowledge(proc.identity)
+        XCTAssertTrue(retention.entries.isEmpty)
+
+        retention.apply([proc], now: t2)   // re-flags: shows as new, not suppressed
+
+        XCTAssertEqual(retention.entries.count, 1)
+        XCTAssertTrue(retention.entries[0].isActive)
+        XCTAssertEqual(retention.entries[0].firstSeenAt, t2)
+        XCTAssertTrue(retention.acknowledged.isEmpty)
+    }
+
+    func testAcknowledgeDoesNotAffectOtherProcessWithSameCommand() {
+        var retention = StickyRetention()
+        let alpha = makeTracked(identity: "4242@start-a", pid: 4242, startedAt: "start-a")
+        let beta = makeTracked(identity: "4243@start-b", pid: 4243, startedAt: "start-b")
+
+        retention.apply([alpha, beta], now: t0)
+        retention.acknowledge(alpha.identity)
+        retention.apply([alpha, beta], now: t1)
+
+        XCTAssertEqual(retention.entries.map(\.identity), [beta.identity])
+        XCTAssertEqual(retention.acknowledged, [alpha.identity])
+    }
+
+    func testAcknowledgedForgottenOnExitAndPidReuseShowsAsNew() {
+        var retention = StickyRetention()
+        let original = makeTracked(identity: "4242@start-a", pid: 4242, startedAt: "start-a")
+
+        retention.apply([original], now: t0)
+        retention.acknowledge(original.identity)
+        retention.apply([], now: t1)       // process exited
+
+        XCTAssertTrue(retention.acknowledged.isEmpty)
+
+        // Same pid, new start time: a different process, shown as new.
+        let reused = makeTracked(identity: "4242@start-b", pid: 4242, startedAt: "start-b")
+        retention.apply([reused], now: t2)
+
+        XCTAssertEqual(retention.entries.count, 1)
+        XCTAssertEqual(retention.entries[0].identity, reused.identity)
+        XCTAssertTrue(retention.entries[0].isActive)
+        XCTAssertEqual(retention.entries[0].firstSeenAt, t2)
+    }
+
+    func testAcknowledgementsAreNotKeptAcrossRestarts() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+        retention.apply([proc], now: t0)
+        retention.acknowledge(proc.identity)
+
+        // A restart builds a fresh in-memory retention: nothing acknowledged.
+        var restarted = StickyRetention()
+        XCTAssertTrue(restarted.acknowledged.isEmpty)
+        restarted.apply([proc], now: t1)
+
+        XCTAssertEqual(restarted.entries.count, 1)
+        XCTAssertTrue(restarted.entries[0].isActive)
+    }
+
+    func testRemoveDropsRowWithoutSuppressingIdentity() {
+        var retention = StickyRetention()
+        let proc = makeTracked()
+
+        retention.apply([proc], now: t0)
+        retention.remove(proc.identity)  // kill completed
+
+        XCTAssertTrue(retention.entries.isEmpty)
+        XCTAssertTrue(retention.acknowledged.isEmpty)
+
+        // A process that survived the kill and keeps misbehaving shows again.
+        retention.apply([proc], now: t1)
+        XCTAssertEqual(retention.entries.count, 1)
+        XCTAssertTrue(retention.entries[0].isActive)
+    }
+
+    func testClearKeepsSuppressionWhileProcessStaysMisbehaving() {
+        var retention = StickyRetention()
+        let alpha = makeTracked(identity: "4242@start-a", pid: 4242, startedAt: "start-a")
+        let beta = makeTracked(identity: "4243@start-b", pid: 4243, startedAt: "start-b")
+
+        retention.apply([alpha, beta], now: t0)
+        retention.acknowledge(alpha.identity)
+        retention.clear()
+
+        XCTAssertTrue(retention.entries.isEmpty)
+        XCTAssertEqual(retention.acknowledged, [alpha.identity])
+
+        retention.apply([alpha, beta], now: t1)
+        XCTAssertEqual(retention.entries.map(\.identity), [beta.identity])
     }
 
     func testDisableRetentionDropsResolvedKeepsActive() {

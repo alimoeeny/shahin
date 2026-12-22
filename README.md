@@ -84,11 +84,15 @@ Window controls:
   tag. Active rows additionally offer **Kill** (✗), **Whitelist** (shield),
   and **Acknowledge** buttons.
 - **Kill** — confirmation sheet, then SIGTERM → 5s grace → SIGKILL only if
-  the process is still alive. Outcomes are recorded in the history.
+  the process is still alive. Outcomes are recorded in the history. Once the
+  kill completes, the row disappears on its own — no extra Acknowledge click.
 - **Whitelist** — whitelisted processes stay visible but never activate the
   icon and produce no flag events.
-- **Acknowledge** — removes the entry (an active offender may reappear on the
-  next tick if it is still misbehaving).
+- **Acknowledge** — hides the entry and stops it lighting the icon for as
+  long as that same process (pid + start time) stays misbehaving. If it
+  recovers and later misbehaves again, it shows up as new. Other processes
+  with the same name are unaffected. Acknowledgements are forgotten when the
+  process exits and are not kept across restarts.
 - **Trash (header)** — clears all retained entries (no confirmation).
 - **Sticky retention (footer switch)** — when off, resolved entries disappear
   immediately and the list shows live offenders only.

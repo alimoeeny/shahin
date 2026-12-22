@@ -163,6 +163,7 @@ struct OffenderListView: View {
             .help(isWhitelisted ? "Remove from whitelist" : "Add to whitelist")
             Button("Acknowledge") { model.acknowledge(entry.identity) }
                 .controlSize(.small)
+                .help("Hide this process until it recovers")
             tagView(entry: entry, isWhitelisted: isWhitelisted)
         }
         .padding(.vertical, 4)
