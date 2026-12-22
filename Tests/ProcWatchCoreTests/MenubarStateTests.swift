@@ -28,16 +28,22 @@ final class MenubarStateTests: XCTestCase {
     }
 
     func testOneWhitelistedOneNotMeansActive() {
-        let whitelisted = makeTracked(identity: "a", command: "Google Chrome")
+        let whitelisted = makeTracked(identity: "a", command: #""Google Chrome""#)
         let other = makeTracked(identity: "b", command: "llama.cpp-server")
 
         XCTAssertTrue(MenubarState.isActive(misbehaving: [whitelisted, other], whitelisted: ["google chrome"]))
     }
 
     func testKeyNormalizationMakesWhitelistEffective() {
-        // Key normalization must match a key pushed by the app (basename, lowercased).
-        let proc = makeTracked(identity: "a", command: "/usr/local/bin/Some Process")
+        let proc = makeTracked(identity: "a", command: #""/usr/local/bin/Some Process" --flag"#)
 
         XCTAssertFalse(MenubarState.isActive(misbehaving: [proc], whitelisted: ["some process"]))
+    }
+
+    func testOldArgumentDerivedKeyNoLongerMatchesInterpreter() {
+        let proc = makeTracked(identity: "a", command: "/usr/bin/python3 /x/app.py")
+
+        XCTAssertTrue(MenubarState.isActive(misbehaving: [proc], whitelisted: ["app.py"]))
+        XCTAssertFalse(MenubarState.isActive(misbehaving: [proc], whitelisted: ["python3"]))
     }
 }

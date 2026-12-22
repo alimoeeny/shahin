@@ -17,6 +17,14 @@ final class WhitelistTests: XCTestCase {
         )
     }
 
+    func testKeyFromEscapedExecutablePathWithSpaces() {
+        XCTAssertEqual(Whitelist.key(for: #"/opt/My\ Tools/Task\ Runner /x/input"#), "task runner")
+    }
+
+    func testKeyFromAdjacentQuotedAndUnquotedExecutableSegments() {
+        XCTAssertEqual(Whitelist.key(for: #"/opt/'My Tools'/task" runner" --flag"#), "task runner")
+    }
+
     func testKeyIgnoresQuotedArgumentsContainingSpacesAndSlashes() {
         XCTAssertEqual(Whitelist.key(for: #"/usr/bin/python3 "/x/my app.py" 'two words'"#), "python3")
     }
@@ -33,7 +41,8 @@ final class WhitelistTests: XCTestCase {
         XCTAssertEqual(Whitelist.key(for: "/usr/local/bin/caffeinate/"), "caffeinate")
     }
 
-    func testEmptyStringYieldsEmptyKey() {
+    func testEmptyOrWhitespaceOnlyCommandYieldsEmptyKey() {
         XCTAssertEqual(Whitelist.key(for: ""), "")
+        XCTAssertEqual(Whitelist.key(for: " \t\n"), "")
     }
 }
