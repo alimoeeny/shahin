@@ -4,8 +4,9 @@ import Foundation
 ///
 /// `ps` is used rather than libproc for MVP simplicity and debuggability.
 /// The interface is narrow so it can be swapped for libproc later without
-/// touching the tracker/reporter.
-public final class MetricsCollector {
+/// touching the tracker/reporter. Immutable and thread-safe: the app calls
+/// `collect()` from background tasks (scan loop and kill identity checks).
+public final class MetricsCollector: Sendable {
     public enum CollectError: Error, CustomStringConvertible {
         case processFailed(String)
         case parseFailed(String)
