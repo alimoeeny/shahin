@@ -32,12 +32,17 @@ final class AppModel: ObservableObject {
     @Published var history: [EventLog.Entry] = []
     @Published var isMenubarActive = false
     @Published var stickyEnabled = true
-    @Published var whitelisted: Set<String> = []
+    @Published private(set) var whitelist = WhitelistManager()
+    /// The whitelisted keys; derived from the manager so views and the icon
+    /// state always read the same source of truth.
+    var whitelisted: Set<String> { whitelist.keys }
     @Published var collectionFailed = false
     @Published private(set) var isMeasuring = true
     @Published var lastScanAt: Date? = nil
     @Published var pendingKill: StickyRetention.Entry? = nil
     @Published var launchAtLogin = false
+    /// Whether the whitelist list popover is shown (footer button or icon menu).
+    @Published var isWhitelistPresented = false
 
     private var menubarIcon: StatusIconController?
     private var window: NSWindow?
@@ -55,6 +60,9 @@ final class AppModel: ObservableObject {
     private var retention = StickyRetention()
     private var eventLog = EventLog()
     private var previousIdentities: Set<String> = []
+    /// Last command seen per identity while flagged, so an unflag event can
+    /// name the process even after it exits (U17). Pruned to relevant rows.
+    private var lastKnownCommands: [String: String] = [:]
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var isRunning = false
@@ -65,13 +73,13 @@ final class AppModel: ObservableObject {
 
     private func loadSettings() {
         let settings = PersistedSettings.decode(defaults.data(forKey: PersistedSettings.defaultsKey))
-        whitelisted = settings.whitelist
+        whitelist = WhitelistManager(settings: settings)
         stickyEnabled = settings.stickyEnabled
         retention.setEnabled(settings.stickyEnabled)
     }
 
     private func saveSettings() {
-        let settings = PersistedSettings(whitelist: whitelisted, stickyEnabled: stickyEnabled)
+        let settings = whitelist.settings(stickyEnabled: stickyEnabled)
         defaults.set(settings.encode(), forKey: PersistedSettings.defaultsKey)
     }
 
@@ -133,6 +141,8 @@ final class AppModel: ObservableObject {
         }
         let openItem = menu.addItem(withTitle: "Open", action: #selector(showWindow), keyEquivalent: "")
         openItem.target = self
+        let whitelistItem = menu.addItem(withTitle: "Manage Whitelist…", action: #selector(showWhitelistFromMenu), keyEquivalent: "")
+        whitelistItem.target = self
         menu.addItem(.separator())
         let quitItem = menu.addItem(withTitle: "Quit procwatch", action: #selector(quitApp), keyEquivalent: "")
         quitItem.target = self
@@ -157,6 +167,12 @@ final class AppModel: ObservableObject {
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Icon right-click → open the window with the whitelist list presented.
+    @objc private func showWhitelistFromMenu() {
+        showWindow()
+        isWhitelistPresented = true
     }
 
     private func makeWindow() -> NSWindow {
@@ -225,11 +241,24 @@ final class AppModel: ObservableObject {
             }
         }
         for identity in unflagged.sorted() {
-            eventLog.record(.unflag, identity: identity, at: now)
+            let command = Transitions.unflagCommand(for: identity,
+                                                    snapshot: snapshots,
+                                                    retained: retention.entries,
+                                                    lastKnown: lastKnownCommands)
+            eventLog.record(.unflag, identity: identity, detail: command, at: now)
+        }
+
+        // Remember what each flagged process was called, for a later unflag.
+        for process in result.misbehaving {
+            lastKnownCommands[process.identity] = process.command
         }
 
         previousIdentities = currentKeys
         retention.apply(result, now: now)
+        // Bound the cache to rows that can still unflag or are retained.
+        let relevant = Set(retention.entries.map(\.identity))
+            .union(result.misbehaving.map(\.identity))
+        lastKnownCommands = lastKnownCommands.filter { relevant.contains($0.key) }
         isMeasuring = result.isMeasuring
         isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving,
                                                 whitelisted: whitelisted,
@@ -434,23 +463,35 @@ final class AppModel: ObservableObject {
     }
 
     func toggleWhitelist(_ key: String) {
-        let adding = !whitelisted.contains(key)
-        if adding {
-            whitelisted.insert(key)
-            // Evict whitelisted identities from the diff baseline so a flag from
-            // before the whitelist doesn't trigger a spurious unflag later.
-            let whitelistedActive = Set(retention.entries
-                .filter { $0.isActive && whitelisted.contains(Whitelist.key(for: $0.command)) }
-                .map { $0.identity })
-            previousIdentities.subtract(whitelistedActive)
-            eventLog.record(.whitelistAdded, detail: key)
+        if whitelist.contains(key) {
+            removeWhitelistEntry(key)
         } else {
-            whitelisted.remove(key)
-            eventLog.record(.whitelistRemoved, detail: key)
+            addWhitelistEntry(key)
         }
+    }
 
+    func addWhitelistEntry(_ key: String) {
+        whitelist.add(key)
+        // Evict whitelisted identities from the diff baseline so a flag from
+        // before the whitelist doesn't trigger a spurious unflag later.
+        let whitelistedActive = Set(retention.entries
+            .filter { $0.isActive && whitelist.contains(Whitelist.key(for: $0.command)) }
+            .map { $0.identity })
+        previousIdentities.subtract(whitelistedActive)
+        eventLog.record(.whitelistAdded, detail: key)
+        afterWhitelistChange()
+    }
+
+    /// Remove one entry from the whitelist list. The process is re-evaluated
+    /// on the next scan; nothing is muted for it anymore.
+    func removeWhitelistEntry(_ key: String) {
+        whitelist.remove(key)
+        eventLog.record(.whitelistRemoved, detail: key)
+        afterWhitelistChange()
+    }
+
+    private func afterWhitelistChange() {
         refreshIconFromEntries()
-
         saveSettings()
         offenders = retention.entries
         history = eventLog.entries

@@ -111,6 +111,12 @@ Flat by default, tonal layering. There are no shadows, glassmorphic blurs, or fl
 - **Shape:** capsule (full radius), background = color at 15% opacity, text = same color, weight 500.
 - **Content:** one lowercase word ("resolved", "whitelisted").
 
+### Whitelist List
+- **Shape:** a small flat popover (about 380x300), opened from the footer "Whitelist (N)" button or the icon's right-click "Manage Whitelist…" item. Not a settings screen.
+- **Content:** title "Whitelist" (.title3, weight 600), one caption line explaining that a whitelisted name mutes every process with that name, then an inset list with one row per key. Each row: the key (.body, truncate middle, full key on hover) and a small "Remove" button.
+- **Empty state:** one calm secondary line, "Nothing whitelisted". No buttons.
+- **Behavior:** removing an entry takes effect on the next scan. The row whitelist button names its coverage ("Whitelist all 'node'" / "Remove 'node' from whitelist") in its tooltip and accessibility label.
+
 ### Empty State
 - **Shape:** centered, min 480x300.
 - **Content:** 40pt green check + "No resource hogs detected" (title3) + one caption line of explanation. No buttons.
