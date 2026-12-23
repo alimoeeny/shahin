@@ -1,12 +1,21 @@
 import Foundation
 
-/// Tracks per-process over-threshold sample windows and answers the question
+/// Tracks per-process over-threshold time windows and answers the question
 /// "is this process misbehaving?"
 ///
-/// A process is misbehaving when, for any enabled metric, it has accumulated a
-/// full window of samples and the fraction of those samples that met the
-/// threshold meets `--fraction`. State is keyed by (pid, startedAt) so PID
-/// reuse cannot corrupt windows, and processes that exit are dropped.
+/// Time, not sample counts: each snapshot speaks for the real time elapsed
+/// since the previous snapshot (the first snapshot of a window speaks for one
+/// configured interval). A process is misbehaving when, for any enabled
+/// metric, the observed window covers `windowSeconds` of real time and at
+/// least `fraction` of that time was over the threshold. Slow or skipped
+/// scans therefore widen the time a sample stands for instead of silently
+/// stretching the window.
+///
+/// State is keyed by (pid, startedAt) so PID reuse cannot corrupt windows,
+/// and processes that exit are dropped. A gap at least as long as the whole
+/// window (sleep, a stalled scan) starts a fresh measuring window: nothing
+/// observed before the gap counts towards the new one. `reset()` does the
+/// same explicitly (the app calls it on wake from sleep).
 public final class WindowTracker {
     public struct Config: Sendable {
         /// CPU percentage above which a process counts as "busy".
@@ -14,11 +23,12 @@ public final class WindowTracker {
         /// RSS in kilobytes at/above which a process counts as "heavy".
         /// nil disables the memory criterion.
         public var memoryThresholdKB: Int?
-        /// Sliding window in seconds.
+        /// Sliding window in seconds of real time.
         public var windowSeconds: TimeInterval = 180
         /// Required over-threshold fraction of the window (0 < f <= 1).
         public var fraction: Double = 0.9
-        /// Sampling interval in seconds.
+        /// Nominal sampling interval in seconds. Used only to credit the
+        /// first sample of a window (and the first sample after a reset).
         public var interval: TimeInterval = 1.0
 
         public init(cpuThreshold: Double = 90, memoryThresholdKB: Int? = nil,
@@ -30,11 +40,6 @@ public final class WindowTracker {
             self.fraction = fraction
             self.interval = interval
         }
-
-        /// Number of samples a full window contains.
-        public var windowSamples: Int {
-            max(1, Int((windowSeconds / interval).rounded(.up)))
-        }
     }
 
     public struct UpdateResult: Sendable {
@@ -44,14 +49,23 @@ public final class WindowTracker {
         public let tracked: [TrackedProcess]
     }
 
+    /// One observation and the real time it stands for: (start, end].
+    struct TimedSample {
+        var start: TimeInterval
+        var end: TimeInterval
+        var over: Bool
+
+        var duration: TimeInterval { end - start }
+    }
+
     struct WindowRecord {
         var pid: Int
         var command: String
         var startedAt: String
         var rssKB: Int
         var cpuPercent: Double
-        var cpuWindow: [Bool] = []
-        var memoryWindow: [Bool] = []
+        var cpuWindow: [TimedSample] = []
+        var memoryWindow: [TimedSample] = []
 
         init(snapshot: ProcessSnapshot) {
             self.pid = snapshot.pid
@@ -63,20 +77,25 @@ public final class WindowTracker {
     }
 
     private var records: [String: WindowRecord] = [:]
+    private var lastUpdateAt: TimeInterval?
 
     public let config: Config
+    /// The time source. Tests inject a controllable clock; the scheduler
+    /// reads the same clock for scan timestamps.
+    public let clock: any ProcClock
 
-    public init(config: Config = Config()) {
+    public init(config: Config = Config(), clock: any ProcClock = SystemClock()) {
         self.config = config
+        self.clock = clock
     }
 
-    /// Update state for one snapshot.
-    /// - Parameters:
-    ///   - snapshot: the processes as seen this interval
-    ///   - interval: elapsed seconds since the previous sample (defaults to
-    ///     the configured interval)
-    public func update(snapshot: [ProcessSnapshot], interval: TimeInterval? = nil) -> UpdateResult {
-        let windowSamples = config.windowSamples
+    /// Update state for one snapshot, crediting the real time elapsed since
+    /// the previous update (read from `clock`).
+    public func update(snapshot: [ProcessSnapshot]) -> UpdateResult {
+        let now = clock.now.timeIntervalSinceReferenceDate
+        let elapsed = creditableElapsed(now: now)
+        lastUpdateAt = now
+        let windowStart = now - config.windowSeconds
         let seenKeys = Set(snapshot.map { $0.identityKey })
 
         // Drop records for processes that exited.
@@ -88,25 +107,20 @@ public final class WindowTracker {
             record.cpuPercent = process.cpuPercent
 
             let cpuOver = process.cpuPercent > config.cpuThreshold
-            record.cpuWindow.append(cpuOver)
+            record.cpuWindow.append(TimedSample(start: now - elapsed, end: now, over: cpuOver))
+            trim(&record.cpuWindow, windowStart: windowStart)
 
             if let memoryThreshold = config.memoryThresholdKB {
                 let memoryOver = process.rssKB >= memoryThreshold
-                record.memoryWindow.append(memoryOver)
-            }
-
-            if record.cpuWindow.count > windowSamples {
-                record.cpuWindow.removeFirst(record.cpuWindow.count - windowSamples)
-            }
-            if record.memoryWindow.count > windowSamples {
-                record.memoryWindow.removeFirst(record.memoryWindow.count - windowSamples)
+                record.memoryWindow.append(TimedSample(start: now - elapsed, end: now, over: memoryOver))
+                trim(&record.memoryWindow, windowStart: windowStart)
             }
 
             records[process.identityKey] = record
         }
 
         let tracked = records.values.compactMap { record -> TrackedProcess? in
-            let tracked = self.tracked(record, windowSamples: windowSamples)
+            let tracked = self.tracked(record)
             // Only show processes with something to actually report: at least
             // one over-threshold sample in the window.
             guard tracked.cpuOver > 0 || tracked.memoryOver > 0 else { return nil }
@@ -117,16 +131,53 @@ public final class WindowTracker {
         return UpdateResult(misbehaving: misbehaving, tracked: tracked)
     }
 
-    private func tracked(_ record: WindowRecord, windowSamples: Int) -> TrackedProcess {
-        let cpuOver = record.cpuWindow.count { $0 }
-        let memoryOver = record.memoryWindow.count { $0 }
-        let memoryEnabled = config.memoryThresholdKB != nil
+    /// Reset all state: the next update starts a fresh measuring window.
+    /// Called on wake from sleep (and when re-running a monitor).
+    public func reset() {
+        records.removeAll()
+        lastUpdateAt = nil
+    }
 
-        let cpuMet = record.cpuWindow.count >= windowSamples
-            && Double(cpuOver) / Double(record.cpuWindow.count) >= config.fraction
-        let memoryMet = memoryEnabled
-            && record.memoryWindow.count >= windowSamples
-            && Double(memoryOver) / Double(record.memoryWindow.count) >= config.fraction
+    /// Real time the incoming sample stands for. The first sample of a
+    /// window speaks for one nominal interval. A gap at least as long as the
+    /// whole window cannot be attributed to any observation: drop everything
+    /// and start over (sleep, or a scan stalled longer than the window).
+    /// A backward clock step credits nothing rather than negative time.
+    private func creditableElapsed(now: TimeInterval) -> TimeInterval {
+        guard let last = lastUpdateAt else { return config.interval }
+        let elapsed = now - last
+        if elapsed >= config.windowSeconds {
+            records.removeAll()
+            return config.interval
+        }
+        return max(0, elapsed)
+    }
+
+    /// Slide the window: drop samples that ended before it, clip the oldest
+    /// remaining sample to the window start.
+    private func trim(_ window: inout [TimedSample], windowStart: TimeInterval) {
+        while let first = window.first, first.end <= windowStart {
+            window.removeFirst()
+        }
+        if let first = window.first, first.start < windowStart {
+            window[0].start = windowStart
+        }
+    }
+
+    private func tracked(_ record: WindowRecord) -> TrackedProcess {
+        let memoryEnabled = config.memoryThresholdKB != nil
+        let cpuSeconds = record.cpuWindow.reduce(0) { $0 + $1.duration }
+        let cpuOverSeconds = record.cpuWindow.reduce(0) { $0 + ($1.over ? $1.duration : 0) }
+        let memorySeconds = memoryEnabled ? record.memoryWindow.reduce(0) { $0 + $1.duration } : 0
+        let memoryOverSeconds = memoryEnabled ? record.memoryWindow.reduce(0) { $0 + ($1.over ? $1.duration : 0) } : 0
+
+        // Floating-point sums telescope to the window length; allow rounding.
+        let epsilon = 1e-9
+        let fullWindow = config.windowSeconds - epsilon
+        let cpuMet = cpuSeconds >= fullWindow && cpuSeconds > 0
+            && cpuOverSeconds / cpuSeconds >= config.fraction
+        let memoryMet = memoryEnabled && memorySeconds >= fullWindow && memorySeconds > 0
+            && memoryOverSeconds / memorySeconds >= config.fraction
 
         return TrackedProcess(
             identity: "\(record.pid)@\(record.startedAt)",
@@ -136,15 +187,14 @@ public final class WindowTracker {
             rssKB: record.rssKB,
             cpuPercent: record.cpuPercent,
             cpuSamples: record.cpuWindow.count,
-            cpuOver: cpuOver,
+            cpuOver: record.cpuWindow.count { $0.over },
             memorySamples: memoryEnabled ? record.memoryWindow.count : 0,
-            memoryOver: memoryEnabled ? memoryOver : 0,
-            isMisbehaving: cpuMet || memoryMet
+            memoryOver: memoryEnabled ? record.memoryWindow.count { $0.over } : 0,
+            isMisbehaving: cpuMet || memoryMet,
+            cpuWindowSeconds: cpuSeconds,
+            cpuOverSeconds: cpuOverSeconds,
+            memoryWindowSeconds: memorySeconds,
+            memoryOverSeconds: memoryOverSeconds
         )
-    }
-
-    /// Reset all state (e.g. when re-running a monitor).
-    public func reset() {
-        records.removeAll()
     }
 }

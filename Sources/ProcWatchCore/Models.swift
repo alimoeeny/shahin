@@ -29,9 +29,10 @@ public struct ProcessSnapshot: Equatable, Sendable {
 
 /// A process plus its per-metric window state as tracked by the window tracker.
 ///
-/// Each metric keeps the fraction of the last N samples that were over the
-/// threshold. `samples` = samples currently in the window (capped at the full
-/// window); `over` = those over threshold.
+/// Each metric keeps the real time observed in the sliding window and how
+/// much of that time was over the threshold; the fraction of those times is
+/// what decides `isMisbehaving`. `samples`/`over` remain as observation
+/// counts for display and scripting.
 public struct TrackedProcess: Equatable, Sendable, Codable {
     public let identity: String
     public let pid: Int
@@ -51,9 +52,20 @@ public struct TrackedProcess: Equatable, Sendable, Codable {
     /// True when any enabled metric met the window criterion.
     public var isMisbehaving: Bool
 
+    /// Real seconds observed in the CPU window (capped at the window length).
+    public var cpuWindowSeconds: Double
+    /// Of those, seconds spent over the CPU threshold.
+    public var cpuOverSeconds: Double
+    /// Real seconds observed in the memory window (0 when memory is disabled).
+    public var memoryWindowSeconds: Double
+    /// Of those, seconds at or above the memory threshold.
+    public var memoryOverSeconds: Double
+
     public init(
         identity: String, pid: Int, command: String, startedAt: String, rssKB: Int, cpuPercent: Double,
-        cpuSamples: Int, cpuOver: Int, memorySamples: Int, memoryOver: Int, isMisbehaving: Bool
+        cpuSamples: Int, cpuOver: Int, memorySamples: Int, memoryOver: Int, isMisbehaving: Bool,
+        cpuWindowSeconds: Double = 0, cpuOverSeconds: Double = 0,
+        memoryWindowSeconds: Double = 0, memoryOverSeconds: Double = 0
     ) {
         self.identity = identity
         self.pid = pid
@@ -66,10 +78,16 @@ public struct TrackedProcess: Equatable, Sendable, Codable {
         self.memorySamples = memorySamples
         self.memoryOver = memoryOver
         self.isMisbehaving = isMisbehaving
+        self.cpuWindowSeconds = cpuWindowSeconds
+        self.cpuOverSeconds = cpuOverSeconds
+        self.memoryWindowSeconds = memoryWindowSeconds
+        self.memoryOverSeconds = memoryOverSeconds
     }
 
-    public var cpuFraction: Double? { cpuSamples == 0 ? nil : Double(cpuOver) / Double(cpuSamples) }
-    public var memoryFraction: Double? { memorySamples == 0 ? nil : Double(memoryOver) / Double(memorySamples) }
+    /// Over-threshold fraction of the observed CPU time (the criterion).
+    public var cpuFraction: Double? { cpuWindowSeconds > 0 ? cpuOverSeconds / cpuWindowSeconds : nil }
+    /// Over-threshold fraction of the observed memory time (the criterion).
+    public var memoryFraction: Double? { memoryWindowSeconds > 0 ? memoryOverSeconds / memoryWindowSeconds : nil }
 
     /// The highest over-threshold fraction across enabled metrics, for sorting
     /// and headline display.
