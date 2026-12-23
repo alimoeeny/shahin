@@ -208,7 +208,8 @@ struct OffenderListView: View {
                 Image(systemName: isWhitelisted ? "shield.lefthalf.fill" : "shield")
             }
             .buttonStyle(.plain)
-            .help(isWhitelisted ? "Remove from whitelist" : "Add to whitelist")
+            .help(isWhitelisted ? WhitelistManager.removeLabel(for: key) : WhitelistManager.addLabel(for: key))
+            .accessibilityLabel(Text(isWhitelisted ? WhitelistManager.removeLabel(for: key) : WhitelistManager.addLabel(for: key)))
             Button("Acknowledge") { model.acknowledge(entry.identity) }
                 .controlSize(.small)
                 .help("Hide this process until it recovers")
@@ -341,6 +342,14 @@ struct OffenderListView: View {
                 set: { model.setLaunchAtLogin($0) }
             ))
             Spacer()
+            Button("Whitelist (\(model.whitelist.count))") {
+                model.isWhitelistPresented.toggle()
+            }
+            .controlSize(.small)
+            .help("See and manage every whitelisted program")
+            .popover(isPresented: $model.isWhitelistPresented, arrowEdge: .bottom) {
+                WhitelistListView(model: model)
+            }
         }
         .toggleStyle(.switch)
         .controlSize(.small)
