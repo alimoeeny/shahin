@@ -31,7 +31,7 @@ struct ProcessDetailsControl: View {
                 ProcessDetailsView(identity: entry.identity, pid: entry.pid)
             }
         }
-        .font(.caption)
+        .font(.callout)
         .task(id: liveTerminal) {
             pane = nil
             guard let terminal = liveTerminal else { return }

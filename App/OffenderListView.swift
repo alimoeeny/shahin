@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import ProcWatchCore
 
@@ -5,6 +6,7 @@ import ProcWatchCore
 /// Active rows render fully; resolved rows are dimmed with a "resolved" tag.
 struct OffenderListView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     /// History rows shown before the "+N older events" line; the model caps at 200.
     private static let historyPreviewCount = 15
@@ -133,30 +135,68 @@ struct OffenderListView: View {
         let key = Whitelist.key(for: entry.command)
         let isWhitelisted = model.whitelisted.contains(key)
 
-        return HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(entry.command)
-                        .fontWeight(.medium)
-                    Text("PID \(entry.pid, format: .number.grouping(.never))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let terminal = model.terminals[entry.identity] {
-                        Text(terminal)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Text("\(String(format: "%.1f", entry.cpuPercent))% cpu   \(formatMB(entry.rssKB))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let reason = entry.flagReason {
-                    Text(reason.caption)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        let presentation = OffenderRowPresentation(entry: entry)
+
+        return HStack(alignment: .top, spacing: 12) {
+            HStack(spacing: 4) {
+                ForEach(presentation.icons, id: \.self) { resource in
+                    Image(systemName: resource.symbolName)
+                        .font(.title)
+                        .foregroundStyle(reasonColor(resource, isActive: entry.isActive))
+                        .help(resource.reasonLabel)
+                        .accessibilityLabel(Text(resource.reasonLabel))
                 }
             }
-            Spacer()
+            .fixedSize()
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 12) {
+                    Text(entry.command)
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(entry.isActive ? .primary : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(entry.command)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    rowActions(entry, key: key, isWhitelisted: isWhitelisted)
+                        .fixedSize()
+                }
+                HStack(spacing: 6) {
+                    Text("PID \(entry.pid, format: .number.grouping(.never))")
+                        .fixedSize()
+                    if let terminal = model.terminals[entry.identity] {
+                        Text(terminal)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(terminal)
+                    }
+                    Spacer(minLength: 0)
+                    tagView(entry: entry, isWhitelisted: isWhitelisted)
+                        .fixedSize()
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    ForEach(presentation.measurements) { measurement in
+                        if measurement.isFlagged {
+                            Text(measurement.text)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(reasonColor(measurement.resource, isActive: entry.isActive))
+                        } else {
+                            Text(measurement.text)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func rowActions(_ entry: StickyRetention.Entry, key: String, isWhitelisted: Bool) -> some View {
+        HStack(spacing: 12) {
             if entry.isActive {
                 Button(action: { model.requestKill(entry) }) {
                     Image(systemName: "xmark.circle")
@@ -172,10 +212,32 @@ struct OffenderListView: View {
             Button("Acknowledge") { model.acknowledge(entry.identity) }
                 .controlSize(.small)
                 .help("Hide this process until it recovers")
-            tagView(entry: entry, isWhitelisted: isWhitelisted)
         }
-        .padding(.vertical, 4)
-        .opacity(entry.isActive ? 1.0 : 0.65)
+    }
+
+    private func reasonColor(_ resource: OffenderRowPresentation.Resource, isActive: Bool) -> Color {
+        let ink: Color
+        switch resource {
+        case .cpu:
+            // Use a deeper signal orange for text on light list backgrounds.
+            ink = colorScheme == .dark ? Color(red: 1, green: 0.62, blue: 0.22)
+                : Color(red: 0.55, green: 0.21, blue: 0)
+        case .memory:
+            ink = readableTint(.systemPurple)
+        }
+        // Dim just the reason ink, not the secondary text or the controls.
+        return ink.opacity(isActive ? 1 : 0.9)
+    }
+
+    private func readableTint(_ systemColor: NSColor) -> Color {
+        let dark = colorScheme == .dark
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        var ink = systemColor
+        appearance?.performAsCurrentDrawingAppearance {
+            ink = systemColor.blended(withFraction: dark ? 0.35 : 0.45, of: dark ? .white : .black)
+                ?? systemColor
+        }
+        return Color(nsColor: ink)
     }
 
     private func tagView(entry: StickyRetention.Entry, isWhitelisted: Bool) -> some View {
@@ -184,14 +246,14 @@ struct OffenderListView: View {
                 tag("whitelisted", color: .secondary)
             }
             if !entry.isActive {
-                tag("resolved", color: .blue)
+                tag("resolved", color: readableTint(.systemBlue))
             }
         }
     }
 
     private func tag(_ label: String, color: Color) -> some View {
         Text(label)
-            .font(.caption2)
+            .font(.callout)
             .fontWeight(.medium)
             .foregroundStyle(color)
             .padding(.horizontal, 6)
@@ -200,23 +262,16 @@ struct OffenderListView: View {
             .clipShape(Capsule())
     }
 
-    private func formatMB(_ rssKB: Int) -> String {
-        let mb = Double(rssKB) / 1024.0
-        return String(format: "%.1f MB", mb)
-    }
-
     // MARK: - History
 
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("History")
-                .font(.caption)
                 .fontWeight(.semibold)
                 .foregroundStyle(.secondary)
             if model.history.isEmpty {
                 Text("No events yet")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
@@ -228,8 +283,7 @@ struct OffenderListView: View {
                         }
                         if model.history.count > Self.historyPreviewCount {
                             Text("+\(model.history.count - Self.historyPreviewCount) older events")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -237,6 +291,7 @@ struct OffenderListView: View {
                 .frame(maxHeight: 110)
             }
         }
+        .font(.callout)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
@@ -244,18 +299,16 @@ struct OffenderListView: View {
     private func historyRow(_ entry: EventLog.Entry) -> some View {
         HStack(spacing: 8) {
             Text(Self.timeFormatter.string(from: entry.at))
-                .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
             Text(Self.kindLabel(entry.kind))
-                .font(.caption)
                 .fontWeight(.medium)
             if let detail = entry.detail {
                 Text(detail)
-                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(detail)
             }
         }
     }
