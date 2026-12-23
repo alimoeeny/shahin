@@ -221,12 +221,12 @@ struct OffenderListView: View {
         case .cpu:
             // Use a deeper signal orange for text on light list backgrounds.
             ink = colorScheme == .dark ? Color(red: 1, green: 0.62, blue: 0.22)
-                : Color(red: 0.56, green: 0.24, blue: 0)
+                : Color(red: 0.55, green: 0.21, blue: 0)
         case .memory:
             ink = readableTint(.systemPurple)
         }
         // Dim just the reason ink, not the secondary text or the controls.
-        return ink.opacity(isActive ? 1 : 0.85)
+        return ink.opacity(isActive ? 1 : 0.9)
     }
 
     private func readableTint(_ systemColor: NSColor) -> Color {
