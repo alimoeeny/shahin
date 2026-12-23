@@ -123,8 +123,9 @@ Flat by default, tonal layering. There are no shadows, glassmorphic blurs, or fl
 - **First window after launch or wake:** show a single secondary line, "Still measuring resource use…", instead of the empty-state check and copy (or above any retained rows).
 
 ### Window
-- **Shape:** titled, closable, miniaturizable; snaps via frameAutosave; content via NSHostingView.
-- **Behavior:** close hides, never destroys.
+- **Shape:** titled, closable, miniaturizable and resizable; AppKit autosaves its size and position; content via NSHostingView.
+- **Behavior:** close hides, never destroys. Standard Cmd-W, Cmd-Q and Cmd-C use the system responder chain. The app stays menu-bar-only.
+- **Open at login:** the footer switch follows macOS. Failure and approval messages sit directly below the footer controls; only approval offers a button to open Login Items in System Settings.
 
 ## 6. Do's and Don'ts
 

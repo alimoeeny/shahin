@@ -8,6 +8,8 @@ struct OffenderListView: View {
     @ObservedObject var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
 
+    static let minimumSize = CGSize(width: 480, height: 300)
+
     /// History rows shown before the "+N older events" line; the model caps at 200.
     private static let historyPreviewCount = 15
 
@@ -37,6 +39,7 @@ struct OffenderListView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear retained entries")
+                .accessibilityLabel("Clear retained entries")
                 .disabled(model.offenders.isEmpty)
                 headerStatus
             }
@@ -66,7 +69,8 @@ struct OffenderListView: View {
 
             footer
         }
-        .frame(minWidth: 480, minHeight: 300)
+        .frame(minWidth: Self.minimumSize.width, maxWidth: .infinity,
+               minHeight: Self.minimumSize.height, maxHeight: .infinity)
         .sheet(item: $model.pendingKill) { entry in
             KillConfirmationView(entry: entry,
                                  onConfirm: { model.confirmKill() },
@@ -196,20 +200,22 @@ struct OffenderListView: View {
     }
 
     private func rowActions(_ entry: StickyRetention.Entry, key: String, isWhitelisted: Bool) -> some View {
-        HStack(spacing: 12) {
+        let whitelistLabel = isWhitelisted ? WhitelistManager.removeLabel(for: key) : WhitelistManager.addLabel(for: key)
+        return HStack(spacing: 12) {
             if entry.isActive {
                 Button(action: { model.requestKill(entry) }) {
                     Image(systemName: "xmark.circle")
                 }
                 .buttonStyle(.plain)
                 .help("Kill process")
+                .accessibilityLabel("Kill \(entry.command), PID \(entry.pid, format: .number.grouping(.never))")
             }
             Button(action: { model.toggleWhitelist(key) }) {
                 Image(systemName: isWhitelisted ? "shield.lefthalf.fill" : "shield")
             }
             .buttonStyle(.plain)
-            .help(isWhitelisted ? WhitelistManager.removeLabel(for: key) : WhitelistManager.addLabel(for: key))
-            .accessibilityLabel(Text(isWhitelisted ? WhitelistManager.removeLabel(for: key) : WhitelistManager.addLabel(for: key)))
+            .help(whitelistLabel)
+            .accessibilityLabel(Text(whitelistLabel))
             Button("Acknowledge") { model.acknowledge(entry.identity) }
                 .controlSize(.small)
                 .help("Hide this process until it recovers")
@@ -332,23 +338,36 @@ struct OffenderListView: View {
     // MARK: - Footer
 
     private var footer: some View {
-        HStack(spacing: 20) {
-            Toggle("Sticky retention", isOn: Binding(
-                get: { model.stickyEnabled },
-                set: { model.setStickyEnabled($0) }
-            ))
-            Toggle("Open at login", isOn: Binding(
-                get: { model.launchAtLogin },
-                set: { model.setLaunchAtLogin($0) }
-            ))
-            Spacer()
-            Button("Whitelist (\(model.whitelist.count))") {
-                model.isWhitelistPresented.toggle()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 20) {
+                Toggle("Sticky retention", isOn: Binding(
+                    get: { model.stickyEnabled },
+                    set: { model.setStickyEnabled($0) }
+                ))
+                Toggle("Open at login", isOn: Binding(
+                    get: { model.launchAtLogin.isOn },
+                    set: { model.setLaunchAtLogin($0) }
+                ))
+                .disabled(model.launchAtLogin.needsApproval)
+                Spacer()
+                Button("Whitelist (\(model.whitelist.count))") {
+                    model.isWhitelistPresented.toggle()
+                }
+                .help("See and manage every whitelisted program")
+                .popover(isPresented: $model.isWhitelistPresented, arrowEdge: .bottom) {
+                    WhitelistListView(model: model)
+                }
             }
-            .controlSize(.small)
-            .help("See and manage every whitelisted program")
-            .popover(isPresented: $model.isWhitelistPresented, arrowEdge: .bottom) {
-                WhitelistListView(model: model)
+            if let notice = model.launchAtLogin.notice {
+                HStack(spacing: 8) {
+                    Text(notice.message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if model.launchAtLogin.needsApproval {
+                        Button("Open Login Items…", action: model.openLoginItemsSettings)
+                    }
+                }
             }
         }
         .toggleStyle(.switch)
