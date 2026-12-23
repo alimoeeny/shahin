@@ -35,7 +35,7 @@ Equivalent to `swift run procwatch run [--once]`.
 |----------------------|---------|----------------------------------------------------------------|
 | `--cpu-threshold`    | `90`    | CPU % threshold per sample                                     |
 | `--memory-threshold` | off     | Absolute RSS, e.g. `512MB`, `2G` (unset = memory disabled)     |
-| `--window`           | `180`   | Seconds of samples kept per metric                             |
+| `--window`           | `180`   | Seconds of real time kept per metric                           |
 | `--fraction`         | `0.9`   | Required over-threshold fraction of the window                 |
 | `--interval`         | `1`     | Sampling interval, seconds                                     |
 | `--json`             | off     | Machine-readable output instead of the ANSI table             |
@@ -55,6 +55,10 @@ enabled. A process is flagged if **any** enabled metric breaches
 
 A full window must be observed before a process can be flagged (a freshly
 started process cannot be declared misbehaving on its first sample).
+Windows are measured in real elapsed time, not sample counts: each snapshot
+stands for the time since the previous one, so slow or skipped scans do not
+stretch the window. A gap at least as long as the whole window (e.g. system
+sleep) starts a fresh measuring window.
 
 ## Test
 
@@ -67,7 +71,9 @@ swift test
 A passive macOS menubar app built from the same `ProcWatchCore` library.
 Click the menubar icon to open the offender window: the live (and sticky-
 retained) offender list with scan status, per-offender controls, and an
-event history.
+event history. Scans run in the background (`ps` off the main actor, one at
+a time; a tick that arrives while a scan is running is skipped), and waking
+from sleep starts a fresh measuring window so pre-sleep samples never flag.
 
 ```bash
 ./Scripts/package-app.sh   # swift build (release) + .build/procwatch.app
@@ -130,9 +136,9 @@ to change the design).
 ## Project layout
 
 - `Sources/ProcWatchCore/` — shared library (CLI + menubar app): `Models`,
-  `MetricsCollector` (ps), `WindowTracker`, `MemoryParser`, `Reporter`,
-  `StickyRetention`, `EventLog`, `Whitelist`, `MenubarState`, `Transitions`,
-  `ProcessKiller`, `ProcessContext`, `TmuxPane`
+  `MetricsCollector` (ps), `WindowTracker`, `ProcClock`, `ScanScheduler`,
+  `MemoryParser`, `Reporter`, `StickyRetention`, `EventLog`, `Whitelist`,
+  `MenubarState`, `Transitions`, `ProcessKiller`, `ProcessContext`, `TmuxPane`
 - `App/` — menubar app: `main.swift` (NSApplication), `AppModel`,
   `StatusIconController` (NSStatusItem), `OffenderListView`, `KillDialog`,
   `ProcessDetailsView`

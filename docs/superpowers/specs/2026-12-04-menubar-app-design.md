@@ -125,7 +125,12 @@ project plist is fragile and could not be reliably verified there.
   `.kill-confirmed`, `.kill-done`, `.kill-failed`, `.whitelist-added`,
   `.whitelist-removed`, `.acknowledged`, `.cleared`. All times with
   wall-clock timestamps.
-- `WindowTracker`, `MetricsCollector`, `Reporter` unchanged. No streak
+- `WindowTracker` measures real elapsed time from an injectable `ProcClock`
+  (tests control it); each snapshot stands for the time since the previous
+  one, and a gap at least as long as the window starts a fresh window.
+  `ScanScheduler` (actor) runs `ps` off the main actor, one scan at a time;
+  overlapping ticks are skipped and `reset()` (wake) discards in-flight
+  results. `MetricsCollector`, `Reporter` interfaces unchanged. No streak
   semantics elsewhere.
 
 ### App (new, SPM executable target `ProcWatchApp`)
@@ -159,23 +164,31 @@ project plist is fragile and could not be reliably verified there.
 ### Event flow (one tick)
 
 ```text
-collect snapshot → tracker.update → retention.apply(result) → render
+timer tick → ScanScheduler (skip if a scan is in flight)
+  → collect snapshot off the main actor → tracker.update (real elapsed time)
+  → publish on the main actor: retention.apply(result) → render
   → log events (flag / unflag / kill / whitelist / ack) → menubar state
 ```
 
+Waking from sleep (`NSWorkspace.didWakeNotification`) resets the scheduler:
+fresh measuring window, in-flight scan discarded.
+
 ### Streaming vs core: unaffected
 
-The app runs the same loop the CLI runs (`--interval` every N seconds),
-which gives it the same per-process picture the CLI showed, with the
-retention/log layers being app-side.
+The app runs the same detection core the CLI runs (`--interval` every N
+seconds), which gives it the same per-process picture the CLI showed, with
+the retention/log layers being app-side. The app's cadence is driven by a
+main-run-loop timer into `ScanScheduler`; the blocking `ps` call itself runs
+off the main actor so the UI never stutters on a slow scan.
 
 ## What the builder owns
 
 - Exact SwiftUI layout (list section + history section + footer), SF Symbol
   / icon choice for passive vs active icon, window size/responsiveness.
   Also which MenuBar approach: `MenuBarExtra` vs `NSStatusItem`.
-- Run loop in the app (Timer or async scheduler — match the CLI's
-  cadence).
+- Run loop in the app: a main-run-loop timer drives `ScanScheduler` (match
+  the CLI's cadence); scans run off the main actor, overlapping ticks skip,
+  and wake from sleep resets the measuring window.
 - Kill escalation grace constant (default 5s), the exact event-logging
   contract, and how the kill dialog is laid out.
 - Whether the menubar app uses one-process-per-entry or grouped-by-parent

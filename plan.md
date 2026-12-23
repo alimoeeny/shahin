@@ -7,15 +7,18 @@ comes later on top of the same core.
 
 ## 2. What counts as "misbehaving" (MVP)
 Configurable per-metric criteria. A process is misbehaving when, for any
-enabled metric, **at least a configurable fraction of the samples in the
-past window exceeded the metric's threshold**.
+enabled metric, **at least a configurable fraction of the observed time in
+the past window exceeded the metric's threshold**.
 
 - **Metrics (MVP):** CPU % and memory (RSS). GPU is deferred (see §8).
 - **Rule:** window of `--window` seconds (default **180**) sampled every
   `--interval` seconds (default **1**). A process can only be flagged once it
-  has accumulated a full window of samples. It is then misbehaving when at
-  least `--fraction` (default **0.9**) of those samples exceeded the threshold
-  for that metric.
+  has accumulated a full window of real time. It is then misbehaving when at
+  least `--fraction` (default **0.9**) of the observed time exceeded the
+  threshold for that metric. Each snapshot stands for the real time since the
+  previous one (the first for one nominal interval), so slow or skipped scans
+  do not stretch the window; a gap at least as long as the window (sleep)
+  starts a fresh one.
 - **Thresholds (configurable):** `--cpu-threshold` (default **90%**) and
   `--memory-threshold` (absolute RSS, e.g. `2G`; unset = memory disabled).
 - **Combination across metrics:** OR — any enabled metric breach counts.
@@ -40,8 +43,9 @@ menubar active state.
     without touching the tracker/reporter.
 - **Tracking state:** in-memory, keyed by (PID, process start time) to avoid
   misattribution after PID reuse. Each tracked process keeps a sliding
-  window of per-sample over/under-threshold outcomes (per metric), not a
-  single consecutive counter.
+  window of timed over/under-threshold observations (per metric) measured
+  against a clock (`ProcClock`) that tests can control — not a single
+  consecutive counter and not a bare sample count.
 - **Output:** ANSI table (stdout) plus an `--json` mode for scripting.
 - **Build system:** SPM `Package.swift`
   - `Sources/ProcWatchCore/` — library: models, metrics collector, window
@@ -66,10 +70,11 @@ menubar active state.
 ```
 - **MetricsCollector**: every interval, snapshots the process table (pid,
   ppid, %cpu, rss, command, etime/start time).
-- **WindowTracker**: given a snapshot, updates each process's sliding window
-  of over/under-threshold outcomes per metric; reports misbehaving processes
-  once the full window is observed and the fraction is met; drops records for
-  processes that exited.
+- **WindowTracker**: given a snapshot, credits the real elapsed time since
+  the previous snapshot to each process's sliding window of over/under-
+  threshold observations per metric; reports misbehaving processes once a
+  full window of time is observed and the fraction is met; drops records for
+  processes that exited; resets to a fresh window on wake from sleep.
 - **Reporter**: renders the live CLI table (refreshing screen or periodic
   lines) and `--json` snapshots.
 - The future **GUI** imports `ProcWatchCore` and observes the same events —
