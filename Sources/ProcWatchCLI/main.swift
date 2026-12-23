@@ -131,7 +131,7 @@ func exitWithResults(_ result: WindowTracker.UpdateResult) -> Never {
 if options.once {
     do {
         let snapshot = try collector.collect()
-        let result = tracker.update(snapshot: snapshot, interval: options.interval)
+        let result = tracker.update(snapshot: snapshot)
         exitWithResults(result)
     } catch {
         FileHandle.standardError.write(Data("Error: \(error)\n".utf8))
@@ -143,7 +143,7 @@ print("Monitoring processes. Ctrl-C to quit.\n")
 while true {
     do {
         let snapshot = try collector.collect()
-        let result = tracker.update(snapshot: snapshot, interval: options.interval)
+        let result = tracker.update(snapshot: snapshot)
         if options.json {
             if let json = Reporter.renderJSON(
                 misbehaving: result.misbehaving,

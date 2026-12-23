@@ -15,16 +15,20 @@ final class AcknowledgeFlowTests: XCTestCase {
                         command: command, startedAt: startedAt)
     }
 
-    /// Small window so a full flag needs only 3 samples: 3s window, 1s interval.
+    /// Small window so a full flag needs only 3 seconds of observation:
+    /// 3s window, 1s interval. The tracker reads the same controllable clock
+    /// the test advances, so elapsed time is exactly the tick spacing.
     private final class Flow {
-        let tracker = WindowTracker(config: WindowTracker.Config(
+        let clock = TestClock()
+        lazy var tracker = WindowTracker(config: WindowTracker.Config(
             cpuThreshold: 90, memoryThresholdKB: nil,
-            windowSeconds: 3, fraction: 0.9, interval: 1))
+            windowSeconds: 3, fraction: 0.9, interval: 1), clock: clock)
         var retention = StickyRetention()
         var iconActive = false
         var misbehaving: [TrackedProcess] = []
 
         func tick(_ snapshots: [ProcessSnapshot], now: Date) {
+            clock.set(now)
             let result = tracker.update(snapshot: snapshots)
             misbehaving = result.misbehaving
             retention.apply(result.misbehaving, now: now)
