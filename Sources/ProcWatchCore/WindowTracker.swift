@@ -16,7 +16,13 @@ import Foundation
 /// window (sleep, a stalled scan) starts a fresh measuring window: nothing
 /// observed before the gap counts towards the new one. `reset()` does the
 /// same explicitly (the app calls it on wake from sleep).
-public final class WindowTracker {
+///
+/// Concurrency: a tracker instance is confined to a single isolation domain.
+/// In the app it is created on the main actor and then only ever touched on
+/// the `ScanScheduler` actor that owns it; the CLI and tests use one
+/// synchronously on a single thread. It is never shared across domains, so
+/// `@unchecked Sendable` is safe (the confinement is the synchronization).
+public final class WindowTracker: @unchecked Sendable {
     public struct Config: Sendable {
         /// CPU percentage above which a process counts as "busy".
         public var cpuThreshold: Double = 90
