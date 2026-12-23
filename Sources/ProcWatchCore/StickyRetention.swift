@@ -14,12 +14,14 @@ public struct StickyRetention {
         public var isActive: Bool
         public var rssKB: Int
         public var cpuPercent: Double
+        /// Last sustained reason, preserved when the row resolves.
+        public var flagReason: FlagReason?
         /// Convenience handle: the entry's stable identity key.
         public var id: String { identity }
 
         public init(identity: String, pid: Int, command: String, startedAt: String,
                     firstSeenAt: Date, lastActiveAt: Date, isActive: Bool,
-                    rssKB: Int, cpuPercent: Double) {
+                    rssKB: Int, cpuPercent: Double, flagReason: FlagReason? = nil) {
             self.identity = identity
             self.pid = pid
             self.command = command
@@ -29,6 +31,7 @@ public struct StickyRetention {
             self.isActive = isActive
             self.rssKB = rssKB
             self.cpuPercent = cpuPercent
+            self.flagReason = flagReason
         }
     }
 
@@ -60,7 +63,16 @@ public struct StickyRetention {
     /// entries missing from the list become resolved (when retention is on)
     /// or are dropped (when retention is off). Acknowledged identities are
     /// skipped while they stay misbehaving and forgotten once they leave it.
+    public mutating func apply(_ result: WindowTracker.UpdateResult, now: Date = Date()) {
+        apply(result.misbehaving, now: now, flagReasons: result.flagReasons)
+    }
+
     public mutating func apply(_ misbehaving: [TrackedProcess], now: Date = Date()) {
+        apply(misbehaving, now: now, flagReasons: [:])
+    }
+
+    private mutating func apply(_ misbehaving: [TrackedProcess], now: Date,
+                                flagReasons: [String: FlagReason]) {
         let live = Set(misbehaving.map { $0.identity })
 
         // Forget acknowledgements for processes that recovered or exited:
@@ -75,6 +87,7 @@ public struct StickyRetention {
                 entry.startedAt = proc.startedAt
                 entry.rssKB = proc.rssKB
                 entry.cpuPercent = proc.cpuPercent
+                entry.flagReason = flagReasons[proc.identity]
                 entry.lastActiveAt = now
                 entry.isActive = true
                 entries[idx] = entry
@@ -88,7 +101,8 @@ public struct StickyRetention {
                     lastActiveAt: now,
                     isActive: true,
                     rssKB: proc.rssKB,
-                    cpuPercent: proc.cpuPercent
+                    cpuPercent: proc.cpuPercent,
+                    flagReason: flagReasons[proc.identity]
                 ))
             }
         }
