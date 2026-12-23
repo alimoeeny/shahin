@@ -43,8 +43,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-let app = NSApplication.shared
-let appDelegate = AppDelegate()
-app.delegate = appDelegate
-app.setActivationPolicy(.accessory)   // no dock icon — menubar app
-NSApp.run()
+// The executable starts on the main thread. Keep AppKit setup and the
+// synchronous event loop on that thread.
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let appDelegate = AppDelegate()
+    app.delegate = appDelegate
+    app.setActivationPolicy(.accessory)   // no dock icon — menubar app
+    // NSApplication does not retain its delegate.
+    withExtendedLifetime(appDelegate) {
+        app.run()
+    }
+}
