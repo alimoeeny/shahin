@@ -14,9 +14,11 @@ private final class WindowDelegate: NSObject, NSWindowDelegate {
     }
 }
 
-/// Single source of truth for the running app: collection loop, sticky
-/// retention, event history, menubar icon state and window visibility.
-/// Everything is @MainActor-isolated; the collection timer fires on the main run loop.
+/// Single source of truth for the running app: scan loop, sticky retention,
+/// event history, menubar icon state and window visibility. UI state is
+/// @MainActor-isolated; `ps` runs off the main actor in ScanScheduler and
+/// results are published back here. Waking from sleep starts a fresh
+/// measuring window.
 @MainActor
 final class AppModel: ObservableObject {
     let versionLabel: String? = {
@@ -42,10 +44,17 @@ final class AppModel: ObservableObject {
 
     private let collector = MetricsCollector()
     private let tracker = WindowTracker()
+    /// Scans run off the main actor, one at a time; overlapping ticks skip.
+    private lazy var scheduler: ScanScheduler = {
+        let collector = self.collector
+        return ScanScheduler(collect: { try collector.collect() }, tracker: self.tracker)
+    }()
     private var retention = StickyRetention()
     private var eventLog = EventLog()
     private var previousIdentities: Set<String> = []
     private var timer: Timer?
+    private var wakeObserver: NSObjectProtocol?
+    private var isRunning = false
 
     // MARK: - Lifecycle
 
@@ -67,16 +76,23 @@ final class AppModel: ObservableObject {
         loadSettings()
         attachIcon()
         syncLaunchAtLogin()
-        runTick()
+        isRunning = true
+        observeWake()
+        requestScan()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.runTick() }
+            Task { @MainActor [weak self] in self?.requestScan() }
         }
         RunLoop.main.add(timer!, forMode: .common)
     }
 
     func stop() {
+        isRunning = false
         timer?.invalidate()
         timer = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        wakeObserver = nil
         menubarIcon?.remove()
         menubarIcon = nil
         window?.orderOut(nil)
@@ -158,58 +174,89 @@ final class AppModel: ObservableObject {
         return window
     }
 
-    // MARK: - Tick
+    // MARK: - Scan loop
 
-    private func runTick() {
-        tick()
+    /// One timer tick: ask the scheduler for a scan. If a scan is still
+    /// running the scheduler skips this tick; `ps` never runs on the main
+    /// actor and results come back via `apply`.
+    private func requestScan() {
+        guard isRunning else { return }
+        let scheduler = self.scheduler
+        Task {
+            await scheduler.tick(
+                onResult: { outcome in
+                    Task { @MainActor [weak self] in self?.apply(outcome) }
+                },
+                onFailure: { _ in
+                    Task { @MainActor [weak self] in self?.scanFailed() }
+                }
+            )
+        }
     }
 
-    /// One collection-and-transition pass. Public for tests and scripted checks.
-    func tick(now: Date = Date()) {
-        do {
-            let snapshots = try collector.collect()
-            let result = tracker.update(snapshot: snapshots)
+    /// Publish one completed background scan on the main actor.
+    private func apply(_ outcome: ScanOutcome) {
+        guard isRunning else { return }
+        let now = outcome.scannedAt
+        let result = outcome.result
+        let snapshots = outcome.snapshot
 
-            // Only non-whitelisted identities participate in the flag/unflag diff.
-            let nonWhitelisted = result.misbehaving
-                .filter { !whitelisted.contains(Whitelist.key(for: $0.command)) }
-                .map { $0.identity }
-            let currentKeys = Set(nonWhitelisted)
+        // Only non-whitelisted identities participate in the flag/unflag diff.
+        let nonWhitelisted = result.misbehaving
+            .filter { !whitelisted.contains(Whitelist.key(for: $0.command)) }
+            .map { $0.identity }
+        let currentKeys = Set(nonWhitelisted)
 
-            let (flagged, unflagged) = Transitions.diff(previous: previousIdentities, current: currentKeys)
-            for identity in flagged.sorted() {
-                if let proc = result.misbehaving.first(where: { $0.identity == identity }) {
-                    eventLog.record(.flag, identity: identity, detail: proc.command, at: now)
-                }
+        let (flagged, unflagged) = Transitions.diff(previous: previousIdentities, current: currentKeys)
+        for identity in flagged.sorted() {
+            if let proc = result.misbehaving.first(where: { $0.identity == identity }) {
+                eventLog.record(.flag, identity: identity, detail: proc.command, at: now)
             }
-            for identity in unflagged.sorted() {
-                eventLog.record(.unflag, identity: identity, at: now)
-            }
+        }
+        for identity in unflagged.sorted() {
+            eventLog.record(.unflag, identity: identity, at: now)
+        }
 
-            previousIdentities = currentKeys
-            retention.apply(result.misbehaving, now: now)
-            isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving,
-                                                    whitelisted: whitelisted,
-                                                    acknowledged: retention.acknowledged)
-            collectionFailed = false
-            lastScanAt = now
-            menubarIcon?.isActive = isMenubarActive
-            menubarIcon?.isFailure = false
+        previousIdentities = currentKeys
+        retention.apply(result.misbehaving, now: now)
+        isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving,
+                                                whitelisted: whitelisted,
+                                                acknowledged: retention.acknowledged)
+        collectionFailed = false
+        lastScanAt = now
+        menubarIcon?.isActive = isMenubarActive
+        menubarIcon?.isFailure = false
 
-            let retained = Set(retention.entries.map(\.identity))
-            terminals = terminals.filter { retained.contains($0.key) }
-            for process in snapshots where retained.contains(process.identityKey) {
-                terminals[process.identityKey] = process.terminal
+        let retained = Set(retention.entries.map(\.identity))
+        terminals = terminals.filter { retained.contains($0.key) }
+        for process in snapshots where retained.contains(process.identityKey) {
+            terminals[process.identityKey] = process.terminal
+        }
+        offenders = retention.entries
+        history = eventLog.entries
+    }
+
+    private func scanFailed() {
+        guard isRunning else { return }
+        // Keep the last published state; icon shows a distinct failure state
+        // instead of looking healthy and instead of silently going quiet.
+        collectionFailed = true
+        isMenubarActive = false
+        menubarIcon?.isActive = false
+        menubarIcon?.isFailure = true
+    }
+
+    /// Waking from sleep starts a fresh measuring window: pre-sleep samples
+    /// must never flag anything (U3). The scheduler also discards any scan
+    /// that was in flight across the wake.
+    private func observeWake() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                await self.scheduler.reset()
             }
-            offenders = retention.entries
-            history = eventLog.entries
-        } catch {
-            // Keep the last published state; icon shows a distinct failure state
-            // instead of looking healthy and instead of silently going quiet.
-            collectionFailed = true
-            isMenubarActive = false
-            menubarIcon?.isActive = false
-            menubarIcon?.isFailure = true
         }
     }
 
@@ -265,44 +312,69 @@ final class AppModel: ObservableObject {
         guard let entry = pendingKill else { return }
         pendingKill = nil
         eventLog.record(.killRequested, identity: entry.identity, detail: entry.command)
-        guard ProcessIdentity.verify(pid: entry.pid, startedAt: entry.startedAt, collect: { try collector.collect() }) else {
-            eventLog.record(.killFailed, identity: entry.identity, detail: ProcessIdentity.changedMessage)
-            history = eventLog.entries
-            return
+        history = eventLog.entries
+        let collector = self.collector
+        Task.detached { [weak self] in
+            // Identity check runs right before SIGTERM, off the main actor.
+            guard ProcessIdentity.verify(pid: entry.pid, startedAt: entry.startedAt,
+                                         collect: { try collector.collect() }) else {
+                await self?.recordKillFailure(identity: entry.identity, detail: ProcessIdentity.changedMessage)
+                return
+            }
+            guard ProcessKiller.terminate(pid: entry.pid) else {
+                await self?.recordKillFailure(identity: entry.identity,
+                                              detail: "SIGTERM not delivered (process gone or not permitted)")
+                return
+            }
+            await self?.killTerminated(entry)
         }
-        guard ProcessKiller.terminate(pid: entry.pid) else {
-            eventLog.record(.killFailed, identity: entry.identity,
-                            detail: "SIGTERM not delivered (process gone or not permitted)")
-            history = eventLog.entries
-            return
-        }
+    }
+
+    @MainActor private func recordKillFailure(identity: String, detail: String) {
+        eventLog.record(.killFailed, identity: identity, detail: detail)
+        history = eventLog.entries
+    }
+
+    @MainActor private func killTerminated(_ entry: StickyRetention.Entry) {
         eventLog.record(.killConfirmed, identity: entry.identity, detail: "SIGTERM delivered")
         history = eventLog.entries
         scheduleKillGrace(pid: entry.pid, startedAt: entry.startedAt, identity: entry.identity)
     }
 
+    @MainActor private func killCompleted(identity: String, detail: String) {
+        eventLog.record(.killDone, identity: identity, detail: detail)
+        completeKill(identity: identity)
+        history = eventLog.entries
+    }
+
     /// 5s grace: SIGKILL only while the process is still alive. One-shot timer;
     /// it dies with the app if the app terminates first, so it needs no tracking.
+    /// The probe, the identity re-check and the signal run off the main actor;
+    /// the re-check still runs right before SIGKILL.
     private func scheduleKillGrace(pid: Int, startedAt: String, identity: String) {
-        let graceTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { _ in
+        let graceTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if ProcessKiller.isAlive(pid: pid) {
-                    // PID may have been reused during the grace period: re-verify.
-                    guard ProcessIdentity.verify(pid: pid, startedAt: startedAt, collect: { try self.collector.collect() }) else {
-                        self.eventLog.record(.killFailed, identity: identity, detail: ProcessIdentity.changedMessage)
-                        self.history = self.eventLog.entries
+                let collector = self.collector
+                Task.detached { [weak self] in
+                    guard ProcessKiller.isAlive(pid: pid) else {
+                        await self?.killCompleted(identity: identity, detail: "SIGTERM")
+                        return
+                    }
+                    // PID may have been reused during the grace period: re-verify
+                    // right before SIGKILL.
+                    guard ProcessIdentity.verify(pid: pid, startedAt: startedAt,
+                                                 collect: { try collector.collect() }) else {
+                        await self?.recordKillFailure(identity: identity, detail: ProcessIdentity.changedMessage)
                         return
                     }
                     let forced = ProcessKiller.forceKill(pid: pid)
-                    self.eventLog.record(forced ? .killDone : .killFailed, identity: identity,
-                                         detail: forced ? "SIGKILL after grace" : "SIGKILL not delivered")
-                    if forced { self.completeKill(identity: identity) }
-                } else {
-                    self.eventLog.record(.killDone, identity: identity, detail: "SIGTERM")
-                    self.completeKill(identity: identity)
+                    if forced {
+                        await self?.killCompleted(identity: identity, detail: "SIGKILL after grace")
+                    } else {
+                        await self?.recordKillFailure(identity: identity, detail: "SIGKILL not delivered")
+                    }
                 }
-                self.history = self.eventLog.entries
             }
         }
         RunLoop.main.add(graceTimer, forMode: .common)

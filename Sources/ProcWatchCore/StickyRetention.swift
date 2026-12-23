@@ -4,7 +4,7 @@ import Foundation
 /// below threshold. Toggleable: when disabled, resolved entries disappear
 /// immediately and the list shows live offenders only.
 public struct StickyRetention {
-    public struct Entry: Equatable, Identifiable {
+    public struct Entry: Equatable, Identifiable, Sendable {
         public let identity: String
         public var pid: Int
         public var command: String
