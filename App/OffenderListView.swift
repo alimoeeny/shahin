@@ -43,10 +43,17 @@ struct OffenderListView: View {
 
             Divider().padding(.top, 10)
 
-            if model.offenders.isEmpty {
-                emptyState
-            } else {
+            if model.isMeasuring {
+                Text("Still measuring resource use…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: model.offenders.isEmpty ? .infinity : nil)
+                    .padding(.top, model.offenders.isEmpty ? 0 : 8)
+            }
+            if !model.offenders.isEmpty {
                 offenderList
+            } else if !model.isMeasuring {
+                emptyState
             }
 
             Divider().padding(.top, 10)
@@ -79,10 +86,6 @@ struct OffenderListView: View {
             Text("scanned \(ageString(since: lastScanAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        } else {
-            Text("starting…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
         }
     }
@@ -100,10 +103,10 @@ struct OffenderListView: View {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 40))
                 .foregroundStyle(.green)
-            Text("Nothing exceeding thresholds")
+            Text("No resource hogs detected")
                 .font(.title3)
                 .fontWeight(.semibold)
-            Text("All processes within thresholds. Offenders appear here as they become misbehaving.")
+            Text("Processes appear here when high CPU or memory use is sustained.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -147,6 +150,11 @@ struct OffenderListView: View {
                 Text("\(String(format: "%.1f", entry.cpuPercent))% cpu   \(formatMB(entry.rssKB))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let reason = entry.flagReason {
+                    Text(reason.caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if entry.isActive {

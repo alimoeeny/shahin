@@ -53,6 +53,10 @@ public final class WindowTracker: @unchecked Sendable {
         public let misbehaving: [TrackedProcess]
         /// All processes currently being tracked (worst first).
         public let tracked: [TrackedProcess]
+        /// Sustained flag reasons by offender identity.
+        public let flagReasons: [String: FlagReason]
+        /// The monitor has not yet observed a full window since start or reset.
+        public let isMeasuring: Bool
     }
 
     /// One observation and the real time it stands for: (start, end].
@@ -84,6 +88,8 @@ public final class WindowTracker: @unchecked Sendable {
 
     private var records: [String: WindowRecord] = [:]
     private var lastUpdateAt: TimeInterval?
+    private var measuringSince: TimeInterval?
+    private let epsilon = 1e-9
 
     public let config: Config
     /// The time source. Tests inject a controllable clock; the scheduler
@@ -101,6 +107,8 @@ public final class WindowTracker: @unchecked Sendable {
         let now = clock.now.timeIntervalSinceReferenceDate
         let elapsed = creditableElapsed(now: now)
         lastUpdateAt = now
+        let measuringSince = self.measuringSince ?? (now - elapsed)
+        self.measuringSince = measuringSince
         let windowStart = now - config.windowSeconds
         let seenKeys = Set(snapshot.map { $0.identityKey })
 
@@ -125,16 +133,19 @@ public final class WindowTracker: @unchecked Sendable {
             records[process.identityKey] = record
         }
 
+        var flagReasons: [String: FlagReason] = [:]
         let tracked = records.values.compactMap { record -> TrackedProcess? in
-            let tracked = self.tracked(record)
+            let (tracked, reason) = self.tracked(record)
             // Only show processes with something to actually report: at least
             // one over-threshold sample in the window.
             guard tracked.cpuOver > 0 || tracked.memoryOver > 0 else { return nil }
+            flagReasons[tracked.identity] = reason
             return tracked
         }
         .sorted { ($0.worstFraction ?? -1) > ($1.worstFraction ?? -1) }
-        let misbehaving = tracked.filter { $0.isMisbehaving }
-        return UpdateResult(misbehaving: misbehaving, tracked: tracked)
+        return UpdateResult(misbehaving: tracked.filter(\.isMisbehaving), tracked: tracked,
+                            flagReasons: flagReasons,
+                            isMeasuring: now - measuringSince < config.windowSeconds - epsilon)
     }
 
     /// Reset all state: the next update starts a fresh measuring window.
@@ -142,6 +153,7 @@ public final class WindowTracker: @unchecked Sendable {
     public func reset() {
         records.removeAll()
         lastUpdateAt = nil
+        measuringSince = nil
     }
 
     /// Real time the incoming sample stands for. The first sample of a
@@ -153,7 +165,7 @@ public final class WindowTracker: @unchecked Sendable {
         guard let last = lastUpdateAt else { return config.interval }
         let elapsed = now - last
         if elapsed >= config.windowSeconds {
-            records.removeAll()
+            reset()
             return config.interval
         }
         return max(0, elapsed)
@@ -170,7 +182,7 @@ public final class WindowTracker: @unchecked Sendable {
         }
     }
 
-    private func tracked(_ record: WindowRecord) -> TrackedProcess {
+    private func tracked(_ record: WindowRecord) -> (TrackedProcess, FlagReason?) {
         let memoryEnabled = config.memoryThresholdKB != nil
         let cpuSeconds = record.cpuWindow.reduce(0) { $0 + $1.duration }
         let cpuOverSeconds = record.cpuWindow.reduce(0) { $0 + ($1.over ? $1.duration : 0) }
@@ -178,14 +190,14 @@ public final class WindowTracker: @unchecked Sendable {
         let memoryOverSeconds = memoryEnabled ? record.memoryWindow.reduce(0) { $0 + ($1.over ? $1.duration : 0) } : 0
 
         // Floating-point sums telescope to the window length; allow rounding.
-        let epsilon = 1e-9
         let fullWindow = config.windowSeconds - epsilon
         let cpuMet = cpuSeconds >= fullWindow && cpuSeconds > 0
             && cpuOverSeconds / cpuSeconds >= config.fraction
         let memoryMet = memoryEnabled && memorySeconds >= fullWindow && memorySeconds > 0
             && memoryOverSeconds / memorySeconds >= config.fraction
 
-        return TrackedProcess(
+        let reason = FlagReason(cpu: cpuMet, memory: memoryMet)
+        let process = TrackedProcess(
             identity: "\(record.pid)@\(record.startedAt)",
             pid: record.pid,
             command: record.command,
@@ -196,11 +208,12 @@ public final class WindowTracker: @unchecked Sendable {
             cpuOver: record.cpuWindow.filter { $0.over }.count,
             memorySamples: memoryEnabled ? record.memoryWindow.count : 0,
             memoryOver: memoryEnabled ? record.memoryWindow.filter { $0.over }.count : 0,
-            isMisbehaving: cpuMet || memoryMet,
+            isMisbehaving: reason != nil,
             cpuWindowSeconds: cpuSeconds,
             cpuOverSeconds: cpuOverSeconds,
             memoryWindowSeconds: memorySeconds,
             memoryOverSeconds: memoryOverSeconds
         )
+        return (process, reason)
     }
 }

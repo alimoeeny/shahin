@@ -100,7 +100,7 @@ Flat by default, tonal layering. There are no shadows, glassmorphic blurs, or fl
 
 ### Row (offender list)
 - **Shape:** one row per entry, full width, vertical padding 4pt, spacing 12pt between text and tags.
-- **Content:** command name (body weight) + "pid N" (caption, secondary). Metadata line: "cpu % cpu   RSS MB" (caption, secondary).
+- **Content:** command name (body weight) + "pid N" (caption, secondary). Metadata line: "cpu % cpu   RSS MB" (caption, secondary). Reason caption: "high CPU", "high memory", or "high CPU and high memory". Resolved rows keep their last reason.
 - **State:** active row at full opacity; resolved row at 0.65 opacity; capsule "resolved" tag (blue); capsule "whitelisted" tag (secondary).
 
 ### Capsule Tag
@@ -110,6 +110,7 @@ Flat by default, tonal layering. There are no shadows, glassmorphic blurs, or fl
 ### Empty State
 - **Shape:** centered, min 480x300.
 - **Content:** 40pt green check + "No resource hogs detected" (title3) + one caption line of explanation. No buttons.
+- **First window after launch or wake:** show a single secondary line, "Still measuring resource use…", instead of the empty-state check and copy (or above any retained rows).
 
 ### Window
 - **Shape:** titled, closable, miniaturizable; snaps via frameAutosave; content via NSHostingView.

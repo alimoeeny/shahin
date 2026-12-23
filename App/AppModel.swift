@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
     @Published var stickyEnabled = true
     @Published var whitelisted: Set<String> = []
     @Published var collectionFailed = false
+    @Published private(set) var isMeasuring = true
     @Published var lastScanAt: Date? = nil
     @Published var pendingKill: StickyRetention.Entry? = nil
     @Published var launchAtLogin = false
@@ -43,12 +44,14 @@ final class AppModel: ObservableObject {
     private let windowDelegate = WindowDelegate()
 
     private let collector = MetricsCollector()
-    private let tracker = WindowTracker()
     /// Scans run off the main actor, one at a time; overlapping ticks skip.
     private lazy var scheduler: ScanScheduler = {
         let collector = self.collector
-        return ScanScheduler(collect: { try collector.collect() }, tracker: self.tracker)
+        let tracker = WindowTracker(config: AppDetectionSettings.config(defaults: defaults))
+        return ScanScheduler(collect: { try collector.collect() }, tracker: tracker)
     }()
+    private var scanGeneration = 0
+    private var isResettingScan = false
     private var retention = StickyRetention()
     private var eventLog = EventLog()
     private var previousIdentities: Set<String> = []
@@ -180,15 +183,23 @@ final class AppModel: ObservableObject {
     /// running the scheduler skips this tick; `ps` never runs on the main
     /// actor and results come back via `apply`.
     private func requestScan() {
-        guard isRunning else { return }
+        guard isRunning, !isResettingScan else { return }
         let scheduler = self.scheduler
+        let generation = scanGeneration
         Task {
+            guard scanGeneration == generation else { return }
             await scheduler.tick(
                 onResult: { outcome in
-                    Task { @MainActor [weak self] in self?.apply(outcome) }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.scanGeneration == generation else { return }
+                        self.apply(outcome)
+                    }
                 },
                 onFailure: { _ in
-                    Task { @MainActor [weak self] in self?.scanFailed() }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.scanGeneration == generation else { return }
+                        self.scanFailed()
+                    }
                 }
             )
         }
@@ -218,7 +229,8 @@ final class AppModel: ObservableObject {
         }
 
         previousIdentities = currentKeys
-        retention.apply(result.misbehaving, now: now)
+        retention.apply(result, now: now)
+        isMeasuring = result.isMeasuring
         isMenubarActive = MenubarState.isActive(misbehaving: result.misbehaving,
                                                 whitelisted: whitelisted,
                                                 acknowledged: retention.acknowledged)
@@ -254,10 +266,26 @@ final class AppModel: ObservableObject {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isRunning else { return }
-                await self.scheduler.reset()
+                await self?.resetAfterWake()
             }
         }
+    }
+
+    private func resetAfterWake() async {
+        guard isRunning else { return }
+        // Also ignore callbacks already handed off to the main actor at wake.
+        scanGeneration += 1
+        let generation = scanGeneration
+        isResettingScan = true
+        isMeasuring = true
+        lastScanAt = nil
+        retention.apply([])
+        offenders = retention.entries
+        refreshIconFromEntries()
+        await scheduler.reset()
+        guard scanGeneration == generation else { return }
+        isResettingScan = false
+        requestScan()
     }
 
     // MARK: - User actions

@@ -1,8 +1,8 @@
 # procwatch
 
 A macOS CLI that monitors running processes and flags the ones that look
-**misbehaving**: a process is flagged when at least `--fraction` of the
-samples in the past `--window` seconds exceeded its metric threshold.
+**misbehaving**: a process is flagged when it breaches a metric threshold
+for at least `--fraction` of the past `--window` seconds.
 
 CPU and memory (RSS) are tracked via `ps`. GPU is deferred (see
 `plan.md` §8) — there is no reliable per-process GPU source on macOS.
@@ -74,6 +74,24 @@ retained) offender list with scan status, per-offender controls, and an
 event history. Scans run in the background (`ps` off the main actor, one at
 a time; a tick that arrives while a scan is running is skipped), and waking
 from sleep starts a fresh measuring window so pre-sleep samples never flag.
+The app shows “Still measuring resource use…” during the first window after
+launch or wake, and “No resource hogs detected” when that window is complete
+and there are no rows to display.
+
+The app flags a process if it spends at least 90% of a full 180-second window
+above 90% CPU or at or above 4 GB of resident memory (RSS; 4,194,304 KiB).
+To change the app's memory limit, quit procwatch, set a positive integer in
+KiB with `defaults`, then relaunch. Missing or invalid values use 4 GB.
+
+```bash
+# Set the app limit to 2 GB (2,097,152 KiB).
+defaults write com.procwatch.app procwatch.memoryLimitKB -int 2097152
+# Restore the app default.
+defaults delete com.procwatch.app procwatch.memoryLimitKB
+```
+
+This setting does not affect the CLI: CLI memory monitoring remains off
+unless `--memory-threshold` is supplied.
 
 ```bash
 ./Scripts/package-app.sh   # swift build (release) + .build/procwatch.app
@@ -86,9 +104,10 @@ open .build/procwatch.app
 
 Window controls:
 
-- **Offender rows** — command, pid, cpu/rss, and a `resolved`/`whitelisted`
-  tag. Active rows additionally offer **Kill** (✗), **Whitelist** (shield),
-  and **Acknowledge** buttons.
+- **Offender rows** — command, pid, CPU/RSS, and a reason caption: `high CPU`,
+  `high memory`, or `high CPU and high memory`. Resolved rows keep the last
+  flag reason. Rows also show `resolved`/`whitelisted` tags as applicable and
+  offer **Whitelist** and **Acknowledge**, plus **Kill** while active.
 - **Kill** — confirmation sheet, then SIGTERM → 5s grace → SIGKILL only if
   the process is still alive. Outcomes are recorded in the history. Once the
   kill completes, the row disappears on its own — no extra Acknowledge click.

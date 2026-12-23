@@ -198,6 +198,24 @@ final class WindowTrackerTests: XCTestCase {
         XCTAssertTrue(result.isMisbehavingFor(pid: 1))
     }
 
+    func testMeasuringEndsEvenWithNoOffendersAndRestartsAfterResetOrGap() {
+        let (tracker, clock) = makeTracker(window: 3)
+        func scan(after seconds: TimeInterval) -> WindowTracker.UpdateResult {
+            clock.advance(seconds)
+            return tracker.update(snapshot: [])
+        }
+
+        XCTAssertTrue(scan(after: 0).isMeasuring)
+        XCTAssertTrue(scan(after: 1).isMeasuring)
+        XCTAssertFalse(scan(after: 1).isMeasuring)
+        XCTAssertTrue(scan(after: 3).isMeasuring)
+        XCTAssertFalse(scan(after: 2).isMeasuring)
+
+        tracker.reset()
+        XCTAssertTrue(scan(after: 0).isMeasuring)
+        XCTAssertFalse(scan(after: 2).isMeasuring)
+    }
+
     // MARK: - Memory criterion
 
     func testMemoryCriterionDisabledByDefault() {
@@ -225,6 +243,46 @@ final class WindowTrackerTests: XCTestCase {
         XCTAssertTrue(result.tracked.isEmpty) // nothing over-threshold → not shown
     }
 
+    func testFlagCaptionsComeFromTheWindowAndStayOnResolvedRows() {
+        let limit = AppDetectionSettings.defaultMemoryLimitKB
+        let (tracker, clock) = makeTracker(memoryKB: limit, window: 3)
+        let cpu = snapshot(pid: 1, cpu: 95, rss: limit - 1)
+        let memory = snapshot(pid: 2, cpu: 20, rss: limit)
+        let both = snapshot(pid: 3, cpu: 95, rss: limit)
+        let spike = snapshot(pid: 4, cpu: 95, rss: limit)
+        let quiet = snapshot(pid: 4, cpu: 20, rss: limit - 1)
+        var retention = StickyRetention()
+
+        let initial = tracker.update(snapshot: [cpu, memory, both, quiet])
+        XCTAssertTrue(initial.isMeasuring)
+        XCTAssertTrue(initial.flagReasons.isEmpty)
+        clock.advance(1)
+        _ = tracker.update(snapshot: [cpu, memory, both, quiet])
+        clock.advance(1)
+        let result = tracker.update(snapshot: [cpu, memory, both, spike])
+        XCTAssertFalse(result.isMeasuring)
+        XCTAssertEqual(result.flagReasons, [cpu.identityKey: .cpu, memory.identityKey: .memory,
+                                            both.identityKey: .cpuAndMemory])
+        retention.apply(result)
+        func caption(for pid: Int) -> String? {
+            retention.entries.first(where: { $0.pid == pid })?.flagReason?.caption
+        }
+        XCTAssertEqual(caption(for: 1), "high CPU")
+        XCTAssertEqual(caption(for: 2), "high memory")
+        XCTAssertEqual(caption(for: 3), "high CPU and high memory")
+        XCTAssertNil(caption(for: 4))
+
+        clock.advance(1)
+        // Same identity is still active, but now only CPU meets the criterion.
+        // Its instantaneous values look identical to pid 1, whose reason was always CPU.
+        let cooledMemory = snapshot(pid: 3, cpu: 95, rss: limit - 1)
+        retention.apply(tracker.update(snapshot: [cooledMemory]))
+        XCTAssertEqual(caption(for: 3), "high CPU")
+        XCTAssertEqual(retention.entries.first { $0.pid == 3 }?.isActive, true)
+        XCTAssertEqual(caption(for: 2), "high memory")
+        XCTAssertEqual(retention.entries.first { $0.pid == 2 }?.isActive, false)
+    }
+
     func testMemoryCriterionUsesRealTimeToo() {
         let (tracker, clock) = makeTracker(cpuThreshold: 99, memoryKB: 8192, window: 10, fraction: 0.9)
         _ = track(tracker, clock, snapshot(pid: 1, cpu: 50, rss: 10_000))
@@ -232,6 +290,10 @@ final class WindowTrackerTests: XCTestCase {
         XCTAssertTrue(result.isMisbehavingFor(pid: 1))
         XCTAssertEqual(result.tracked[0].memorySamples, 2)
         XCTAssertEqual(result.tracked[0].memoryWindowSeconds, 10, accuracy: 1e-6)
+        let cooled = snapshot(pid: 1, cpu: 50, rss: 4096)
+        let stillFlagged = track(tracker, clock, cooled)
+        XCTAssertEqual(stillFlagged.flagReasons[cooled.identityKey], .memory) // 9 of 10 s at/above limit
+        XCTAssertTrue(track(tracker, clock, cooled).flagReasons.isEmpty)
     }
 
 }
