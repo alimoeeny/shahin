@@ -3,6 +3,7 @@ name: procwatch
 description: A passive menubar app that makes the presence of a misbehaving process always visible.
 colors:
   signal-orange: "#ff9500"
+  system-purple: "adaptive macOS system purple"
   label-idle: "#1d1d1f"
   system-green: "#34c759"
   system-blue: "#007aff"
@@ -40,7 +41,7 @@ A passive instrument that earns attention only when it deserves it. The app is
 most of the time a silently resting thing in the menubar: one dim glyph, no
 motion, no shouting. The moment a process misbehaves, the same glyph lights
 up in one warm signal and stays lit until things settle. Restraint is the
-brand. Decoration is forbidden; warmth is carried by the single accent,
+brand. Decoration is forbidden; warmth is carried by signal orange,
 proven-feeling system fonts, and capsule tags that read at a glance.
 
 This system is a macOS SwiftUI app (macOS 13+), not a website. Tokens are
@@ -49,7 +50,7 @@ Every value below is anchored to what the code actually renders.
 
 **Key Characteristics:**
 - Passive at rest: idle icon is nearly invisible
-- One warm accent (signal orange), used ≤10% of any surface
+- One warm accent (signal orange), used ≤10% of any surface; purple is reserved for memory reasons in rows
 - Flat, tonal layering; no shadows, no glassmorphism
 - Capsule tags for state, inset list for rows
 - Honest data, never invented precision
@@ -57,16 +58,17 @@ Every value below is anchored to what the code actually renders.
 ## 2. Colors
 
 ### Primary
-- **Warm Signal Orange** (#ff9500): the one accent. The only warm color. Active menubar icon, the active-row emphasis. Used sparingly — its rarity is the point.
+- **Warm Signal Orange** (#ff9500): the only warm color. Active menubar icon for either resource, and CPU emphasis in rows (with contrast-adjusted tints).
+- **System Purple** (adaptive): memory reason symbols and emphasized measurements in offender rows only. Adjust the tint for legibility against the light and dark list backgrounds.
 
 ### Neutral
 - **Idle Label** (#1d1d1f, system-adaptive): icon in the passive state — a quiet gray-black. In dark mode the system inverts it; never force white.
-- **Secondary Gray** (#8e8e93, system-adaptive): caption text, metadata (cpu/RSS/pid). Never body copy.
+- **Secondary Gray** (#8e8e93, system-adaptive): supporting text and quiet metadata (unflagged measurements, PID, terminal). Never body copy.
 - **Success Green** (#34c759): empty-state check only. One moment, never decorative.
 - **Resolved Blue** (#007aff): the "resolved" tag. Informational, not urgent.
 
 ### Named Rules
-**The One Accent Rule.** Signal orange appears on ≤10% of any surface. If more than one accent color appears on screen, one of them is wrong.
+**The One Accent Rule.** Signal orange appears on ≤10% of any surface and is the only active menubar color. The sole exception is system purple for memory reasons in offender rows; orange and purple may appear together in a row flagged for both. Shapes, words and weight carry the same meaning without color.
 
 **The Quiet-When-Idle Rule.** In the healthy state the UI has no warm color. The icon, the title, the rows: all neutral. The warmth arrives only on anomaly.
 
@@ -78,12 +80,13 @@ Every value below is anchored to what the code actually renders.
 
 ### Hierarchy
 - **Title** (.title2 / .title3, weight 600): window title and empty-state heading.
-- **Body** (system body, weight 400): row command names.
-- **Caption** (.caption, weight 400, secondary gray): cpu/RSS metadata.
-- **Label** (.caption2, weight 500): capsule tags, weight emphasis.
+- **Row heading** (.title3, medium): command name.
+- **Flagged measurement** (.body, semibold): the number and its resource name, in the appropriate reason color.
+- **Supporting text** (.callout or larger): PID, terminal, unflagged measurements, process details, History, and capsule tags (medium).
+- **Caption** (.caption, secondary): supporting copy outside those components, such as the version and empty-state explanation.
 
 ### Named Rules
-**The One-Glance Rule.** The heading of a row (command + pid) must be legible at 12pt without a second read. Everything else is a caption.
+**The One-Glance Rule.** The command, PID and flagged measurements must be legible without a second read. Never shrink measurements or other row metadata to a caption.
 
 ## 4. Elevation
 
@@ -100,8 +103,9 @@ Flat by default, tonal layering. There are no shadows, glassmorphic blurs, or fl
 
 ### Row (offender list)
 - **Shape:** one row per entry, full width, vertical padding 4pt, spacing 12pt between text and tags.
-- **Content:** command name (body weight) + "pid N" (caption, secondary). Metadata line: "cpu % cpu   RSS MB" (caption, secondary). Reason caption: "high CPU", "high memory", or "high CPU and high memory". Resolved rows keep their last reason.
-- **State:** active row at full opacity; resolved row at 0.65 opacity; capsule "resolved" tag (blue); capsule "whitelisted" tag (secondary).
+- **Reason:** leading `cpu` or `memorychip` SF Symbol at `.title` scale (about 22 pt); show both if both flagged. Each has a tooltip and accessibility label naming the reason.
+- **Content:** command at `.title3`; truncate long names in the middle, show the full command on hover and reserve width for actions. PID and terminal are secondary `.callout`. Measurements name the resource (e.g. “98% CPU” and “6.2 GB memory”), flag first, CPU first if both flag. Memory uses MB below 1 GB and GB from 1 GB up.
+- **State:** resolved rows keep the last readings and reason, using a secondary heading, muted background and slightly dimmed reason ink rather than fading the whole row. Keep text, controls and tags readable in light and dark mode. The “resolved” capsule stays blue and “whitelisted” stays secondary.
 
 ### Capsule Tag
 - **Shape:** capsule (full radius), background = color at 15% opacity, text = same color, weight 500.
@@ -121,10 +125,10 @@ Flat by default, tonal layering. There are no shadows, glassmorphic blurs, or fl
 ### Do
 - **Do** keep the icon nearly invisible at rest; the idle glyph is whitish/quiet, never bright black.
 - **Do** use the one warm signal orange sparingly, ≤10% of any surface.
-- **Do** render metadata as captions, not body copy.
+- **Do** keep quiet metadata readable in `.callout`; use semibold `.body` for flagged numbers.
 - **Do** close/hide the window without destroying state.
 - **Do** write control-rich, one-glance copy: command + pid, never "process 1234".
-- **Do** let resolved rows stay visible but dimmed (opacity 0.65) with a blue "resolved" capsule.
+- **Do** let resolved rows stay visible and dimmed with a blue "resolved" capsule, without fading actionable controls or quiet metadata.
 
 ### Don't
 - **Don't** use glassmorphism, gradients, decorative shadows, or gradient text. Never.
