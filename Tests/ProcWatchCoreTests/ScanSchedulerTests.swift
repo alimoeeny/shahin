@@ -56,6 +56,10 @@ final class ScanSchedulerTests: XCTestCase {
     func testSlowScanSkipsOverlappingTicksAndMeasuresRealTime() async {
         let gate = Gate()
         let offMain = expectation(description: "collect runs off the main thread")
+        // collect runs once per scan (two scans here), so this expectation is
+        // fulfilled more than once. Apple XCTest asserts on over-fulfill by
+        // default; allow it — we only need "ran off main at least once".
+        offMain.assertForOverFulfill = false
         let (scheduler, clock) = makeScheduler(window: 10) {
             if !Thread.isMainThread { offMain.fulfill() }
             gate.wait()
