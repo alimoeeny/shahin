@@ -194,6 +194,12 @@ struct OffenderListView: View {
                         }
                     }
                 }
+                if let failure = entry.killFailure {
+                    Text("Kill failed: \(failure.reason.message)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -252,8 +258,11 @@ struct OffenderListView: View {
             if isWhitelisted {
                 tag("whitelisted", color: .secondary)
             }
-            if !entry.isActive {
+            if let resolvedAt = entry.resolvedAt {
                 tag("resolved", color: readableTint(.systemBlue))
+                TimelineView(.periodic(from: resolvedAt, by: 1)) { context in
+                    Text(entry.resolutionAge(at: context.date) ?? "")
+                }
             }
         }
     }

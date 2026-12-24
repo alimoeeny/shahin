@@ -105,7 +105,8 @@ Flat by default, tonal layering. There are no shadows, glassmorphic blurs, or fl
 - **Shape:** one row per entry, full width, vertical padding 4pt, spacing 12pt between text and tags.
 - **Reason:** leading `cpu` or `memorychip` SF Symbol at `.title` scale (about 22 pt); show both if both flagged. Each has a tooltip and accessibility label naming the reason.
 - **Content:** command at `.title3`; truncate long names in the middle, show the full command on hover and reserve width for actions. PID and terminal are secondary `.callout`. Measurements name the resource (e.g. “98% CPU” and “6.2 GB memory”), flag first, CPU first if both flag. Memory uses MB below 1 GB and GB from 1 GB up.
-- **State:** resolved rows keep the last readings and reason, using a secondary heading, muted background and slightly dimmed reason ink rather than fading the whole row. Keep text, controls and tags readable in light and dark mode. The “resolved” capsule stays blue and “whitelisted” stays secondary.
+- **State:** resolved rows keep the last readings and reason, using a secondary heading, muted background and slightly dimmed reason ink rather than fading the whole row. Keep text, controls and tags readable in light and dark mode. The blue “resolved” capsule has a secondary age beside it, such as “2m ago”. Resolved rows sit below active rows and clear after one hour; keep only the 20 most recently resolved. New active rows join the end of the active group so existing active rows keep their relative order. The “whitelisted” capsule stays secondary.
+- **Kill failure:** show the reason briefly below the row’s measurements in secondary callout text, for example “Kill failed: not permitted”. No extra alert or offer to use admin rights.
 
 ### Capsule Tag
 - **Shape:** capsule (full radius), background = color at 15% opacity, text = same color, weight 500.

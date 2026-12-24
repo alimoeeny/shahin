@@ -263,7 +263,7 @@ final class WindowTrackerTests: XCTestCase {
         XCTAssertFalse(result.isMeasuring)
         XCTAssertEqual(result.flagReasons, [cpu.identityKey: .cpu, memory.identityKey: .memory,
                                             both.identityKey: .cpuAndMemory])
-        retention.apply(result)
+        retention.apply(ScanOutcome(snapshot: [cpu, memory, both, spike], result: result, scannedAt: clock.now))
         func caption(for pid: Int) -> String? {
             retention.entries.first(where: { $0.pid == pid })?.flagReason?.caption
         }
@@ -276,7 +276,8 @@ final class WindowTrackerTests: XCTestCase {
         // Same identity is still active, but now only CPU meets the criterion.
         // Its instantaneous values look identical to pid 1, whose reason was always CPU.
         let cooledMemory = snapshot(pid: 3, cpu: 95, rss: limit - 1)
-        retention.apply(tracker.update(snapshot: [cooledMemory]))
+        let cooled = tracker.update(snapshot: [cooledMemory])
+        retention.apply(ScanOutcome(snapshot: [cooledMemory], result: cooled, scannedAt: clock.now))
         XCTAssertEqual(caption(for: 3), "high CPU")
         XCTAssertEqual(retention.entries.first { $0.pid == 3 }?.isActive, true)
         XCTAssertEqual(caption(for: 2), "high memory")

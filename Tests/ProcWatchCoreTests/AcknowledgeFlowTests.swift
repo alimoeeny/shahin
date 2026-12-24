@@ -31,10 +31,17 @@ final class AcknowledgeFlowTests: XCTestCase {
             clock.set(now)
             let result = tracker.update(snapshot: snapshots)
             misbehaving = result.misbehaving
-            retention.apply(result.misbehaving, now: now)
+            retention.apply(ScanOutcome(snapshot: snapshots, result: result, scannedAt: now))
             iconActive = MenubarState.isActive(misbehaving: result.misbehaving,
                                                whitelisted: [],
                                                acknowledged: retention.acknowledged)
+        }
+
+        func wake(now: Date) {
+            clock.set(now)
+            retention.resetMeasurements(now: now)
+            tracker.reset()
+            refreshIconFromEntries()
         }
 
         func acknowledge(_ identity: String) {
@@ -95,6 +102,57 @@ final class AcknowledgeFlowTests: XCTestCase {
         XCTAssertEqual(entry.identity, identity)
         XCTAssertTrue(entry.isActive)
         XCTAssertEqual(entry.firstSeenAt, at(10))
+        XCTAssertTrue(flow.iconActive)
+    }
+
+    func testWakeKeepsAcknowledgedHogHiddenThroughFullWindow() {
+        let flow = Flow()
+        let hog = snapshot(pid: 4242, startedAt: "start-a", cpu: 99)
+        for second in 0...2 { flow.tick([hog], now: at(TimeInterval(second))) }
+        flow.acknowledge(hog.identityKey)
+
+        flow.wake(now: at(100))
+        XCTAssertEqual(flow.retention.acknowledged, [hog.identityKey])
+        for second in 100...103 {
+            flow.tick([hog], now: at(TimeInterval(second)))
+            XCTAssertEqual(flow.retention.acknowledged, [hog.identityKey])
+            XCTAssertTrue(flow.retention.entries.isEmpty)
+            XCTAssertFalse(flow.iconActive)
+        }
+        XCTAssertEqual(flow.misbehaving.map(\.identity), [hog.identityKey])
+    }
+
+    func testWakeRequiresFullWindowToForgetAcknowledgedProcessThatRecovered() {
+        let flow = Flow()
+        let hog = snapshot(pid: 4242, startedAt: "start-a", cpu: 99)
+        let calm = snapshot(pid: 4242, startedAt: "start-a", cpu: 1)
+        for second in 0...2 { flow.tick([hog], now: at(TimeInterval(second))) }
+        flow.acknowledge(hog.identityKey)
+
+        flow.wake(now: at(100))
+        for second in 100...101 {
+            flow.tick([calm], now: at(TimeInterval(second)))
+            XCTAssertEqual(flow.retention.acknowledged, [hog.identityKey])
+        }
+        flow.tick([calm], now: at(102))
+        XCTAssertTrue(flow.retention.acknowledged.isEmpty)
+        for second in 103...105 { flow.tick([hog], now: at(TimeInterval(second))) }
+        XCTAssertEqual(flow.retention.entries.map(\.identity), [hog.identityKey])
+        XCTAssertTrue(flow.iconActive)
+    }
+
+    func testWakeForgetsExitedIdentityDuringWarmup() {
+        let flow = Flow()
+        let original = snapshot(pid: 4242, startedAt: "start-a", cpu: 99)
+        let replacement = snapshot(pid: 4242, startedAt: "start-b", cpu: 99)
+        for second in 0...2 { flow.tick([original], now: at(TimeInterval(second))) }
+        flow.acknowledge(original.identityKey)
+
+        flow.wake(now: at(100))
+        flow.tick([replacement], now: at(100))
+        XCTAssertTrue(flow.retention.acknowledged.isEmpty)
+        for second in 101...102 { flow.tick([replacement], now: at(TimeInterval(second))) }
+        XCTAssertEqual(flow.retention.entries.map(\.identity), [replacement.identityKey])
         XCTAssertTrue(flow.iconActive)
     }
 

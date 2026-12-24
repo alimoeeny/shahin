@@ -55,6 +55,79 @@ final class StickyRetentionTests: XCTestCase {
         // firstSeenAt/lastActiveAt both stay at t0 (last activation time).
         XCTAssertEqual(entry.firstSeenAt, t0)
         XCTAssertEqual(entry.lastActiveAt, t0)
+        XCTAssertEqual(entry.resolvedAt, t1)
+    }
+
+    func testExpiryUsesResolutionTimeAndDoesNotRequireAnotherScan() {
+        let clock = TestClock(start: t0)
+        var retention = StickyRetention()
+        let a = makeTracked(identity: "a")
+        let b = makeTracked(identity: "b")
+        retention.apply([a, b], now: clock.now)
+        clock.advance(10)
+        retention.apply([b], now: clock.now)
+        XCTAssertEqual(retention.entries.last?.resolutionAge(at: clock.now), "just now")
+        clock.advance(12)
+        XCTAssertEqual(retention.entries.last?.resolutionAge(at: clock.now), "12s ago")
+        clock.advance(3587)
+        retention.prune(now: clock.now)
+        XCTAssertEqual(retention.entries.last?.resolutionAge(at: clock.now), "59m ago")
+        clock.advance(1)
+        retention.prune(now: clock.now)
+        XCTAssertEqual(retention.entries.map(\.identity), [b.identity])
+        XCTAssertNil(retention.entries.first?.resolutionAge(at: clock.now))
+    }
+
+    func testCapKeepsNewestTwentyResolvedAndAllActiveRows() {
+        let clock = TestClock(start: t0)
+        var retention = StickyRetention()
+        let older = makeTracked(identity: "oldest-resolution")
+        let newer = (1...20).map { makeTracked(identity: "newer-\($0)") }
+        let active = (1...23).map { makeTracked(identity: "active-\($0)") }
+        retention.apply(newer + [older] + active, now: clock.now)
+        clock.advance(1)
+        retention.apply(newer + active, now: clock.now)
+        clock.advance(1)
+        retention.apply(active, now: clock.now)
+        XCTAssertEqual(retention.entries.map(\.identity), (active + newer).map(\.identity))
+        XCTAssertEqual(retention.entries.filter { !$0.isActive }.count, 20)
+    }
+
+    func testNewAndReactivatedRowsDoNotMoveExistingActiveRows() {
+        var retention = StickyRetention()
+        let a = makeTracked(identity: "a")
+        let b = makeTracked(identity: "b")
+        let c = makeTracked(identity: "c")
+        retention.apply([a, b], now: t0)
+        retention.apply([c, b, a], now: t1)
+        XCTAssertEqual(retention.entries.map(\.identity), ["a", "b", "c"])
+        retention.apply([c, b], now: t2)
+        XCTAssertEqual(retention.entries.map(\.identity), ["b", "c", "a"])
+        retention.apply([a, c, b], now: t2.addingTimeInterval(1))
+        XCTAssertEqual(retention.entries.map(\.identity), ["b", "c", "a"])
+        XCTAssertNil(retention.entries.last?.resolvedAt)
+        let resolvedAgain = t2.addingTimeInterval(2)
+        retention.apply([b, c], now: resolvedAgain)
+        XCTAssertEqual(retention.entries.last?.resolvedAt, resolvedAgain)
+    }
+
+    func testKillFailureStaysOnTheSameRowAcrossScansAndExpires() {
+        let clock = TestClock(start: t0)
+        var retention = StickyRetention()
+        let a = makeTracked(identity: "a")
+        let b = makeTracked(identity: "b")
+        retention.apply([a, b], now: clock.now)
+        retention.recordKillFailure(.notPermitted, for: a.identity, now: clock.now)
+        clock.advance(1)
+        retention.apply([b], now: clock.now)
+        XCTAssertNil(retention.entries.first?.killFailure)
+        XCTAssertEqual(retention.entries.last?.killFailure?.reason.message, "not permitted")
+        clock.advance(6)
+        retention.prune(now: clock.now)
+        XCTAssertNotNil(retention.entries.last?.killFailure)
+        clock.advance(1)
+        retention.prune(now: clock.now)
+        XCTAssertNil(retention.entries.last?.killFailure)
     }
 
     func testFieldsUpdateOnReapply() {
