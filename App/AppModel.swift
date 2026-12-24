@@ -4,16 +4,6 @@ import ServiceManagement
 import SwiftUI
 import ProcWatchCore
 
-/// NSWindow delegate: closing the window hides it instead of destroying it.
-private final class WindowDelegate: NSObject, NSWindowDelegate {
-    weak var model: AppModel?
-
-    func windowShouldClose(_ notification: NSWindow) -> Bool {
-        notification.orderOut(nil)
-        return false
-    }
-}
-
 /// Single source of truth for the running app: scan loop, sticky retention,
 /// event history, menubar icon state and window visibility. UI state is
 /// @MainActor-isolated; `ps` runs off the main actor in ScanScheduler and
@@ -40,13 +30,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var isMeasuring = true
     @Published var lastScanAt: Date? = nil
     @Published var pendingKill: StickyRetention.Entry? = nil
-    @Published var launchAtLogin = false
+    @Published private(set) var launchAtLogin = LaunchAtLoginState()
     /// Whether the whitelist list popover is shown (footer button or icon menu).
     @Published var isWhitelistPresented = false
 
     private var menubarIcon: StatusIconController?
     private var window: NSWindow?
-    private let windowDelegate = WindowDelegate()
 
     private let collector = MetricsCollector()
     /// Scans run off the main actor, one at a time; overlapping ticks skip.
@@ -108,7 +97,6 @@ final class AppModel: ObservableObject {
         menubarIcon = nil
         window?.orderOut(nil)
         window = nil
-        windowDelegate.model = nil
     }
 
     private func attachIcon() {
@@ -162,6 +150,7 @@ final class AppModel: ObservableObject {
     }
 
     @objc private func showWindow() {
+        syncLaunchAtLogin()
         let window = self.window ?? makeWindow()
         self.window = window
         if window.isMiniaturized { window.deminiaturize(nil) }
@@ -178,18 +167,21 @@ final class AppModel: ObservableObject {
     private func makeWindow() -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 620, height: 420),
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "procwatch"
-        window.center()
-        window.delegate = windowDelegate
-        window.setFrameAutosaveName("procwatch-main")
+        // Standard Close works without destroying the SwiftUI hierarchy.
+        window.isReleasedWhenClosed = false
         let hosting = NSHostingView(rootView: OffenderListView(model: self))
         hosting.frame = window.contentView?.bounds ?? hosting.frame
         window.contentView = hosting
-        windowDelegate.model = self
+        window.contentMinSize = OffenderListView.minimumSize
+        if !window.setFrameUsingName("procwatch-main") {
+            window.center()
+        }
+        window.setFrameAutosaveName("procwatch-main")
         return window
     }
 
@@ -336,23 +328,39 @@ final class AppModel: ObservableObject {
 
     // MARK: - Launch at login
 
-    /// Mirror the real registration state (the OS is the source of truth).
-    func syncLaunchAtLogin() {
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+    private func syncLaunchAtLogin() {
+        launchAtLogin.refresh(loginStatus(SMAppService.mainApp))
+    }
+
+    func refreshVisibleWindow() {
+        // Also pick up changes when coming back from System Settings.
+        if window?.isVisible == true { syncLaunchAtLogin() }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            // Registration failed (e.g. unsigned/unstable bundle location):
-            // snap the toggle back to the real state instead of lying.
+        let service = SMAppService.mainApp
+        // Read back even if the operation throws: approval or another OS
+        // state can be more informative than a generic failure.
+        if enabled {
+            _ = try? service.register()
+        } else {
+            _ = try? service.unregister()
         }
-        syncLaunchAtLogin()
+        launchAtLogin.finishRequest(enabling: enabled, actualStatus: loginStatus(service))
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    private func loginStatus(_ service: SMAppService) -> LaunchAtLoginState.Status {
+        switch service.status {
+        case .notRegistered: return .notRegistered
+        case .enabled: return .enabled
+        case .requiresApproval: return .requiresApproval
+        case .notFound: return .notFound
+        @unknown default: return .unknown
+        }
     }
 
     // MARK: - Kill flow
