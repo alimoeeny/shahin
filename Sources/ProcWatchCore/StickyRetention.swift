@@ -4,6 +4,10 @@ import Foundation
 /// below threshold. Toggleable: when disabled, resolved entries disappear
 /// immediately and the list shows live offenders only.
 public struct StickyRetention {
+    private static let resolvedLifetime: TimeInterval = 3600
+    private static let resolvedLimit = 20
+    private static let killFailureLifetime: TimeInterval = 8
+
     public struct Entry: Equatable, Identifiable, Sendable {
         public let identity: String
         public var pid: Int
@@ -16,6 +20,17 @@ public struct StickyRetention {
         public var cpuPercent: Double
         /// Last sustained reason, preserved when the row resolves.
         public var flagReason: FlagReason?
+        public fileprivate(set) var resolvedAt: Date?
+        public fileprivate(set) var killFailure: KillFailureNotice?
+
+        public func resolutionAge(at now: Date) -> String? {
+            guard let resolvedAt else { return nil }
+            let seconds = max(0, Int(now.timeIntervalSince(resolvedAt)))
+            if seconds < 5 { return "just now" }
+            if seconds < 60 { return "\(seconds)s ago" }
+            return "\(seconds / 60)m ago"
+        }
+
         /// Convenience handle: the entry's stable identity key.
         public var id: String { identity }
 
@@ -35,14 +50,19 @@ public struct StickyRetention {
         }
     }
 
+    public struct KillFailureNotice: Equatable, Sendable {
+        public let reason: ProcessKiller.Failure
+        fileprivate let at: Date
+    }
+
     public private(set) var entries: [Entry] = []
     public private(set) var isEnabled: Bool
 
     /// Identities (pid + start time) acknowledged while still misbehaving.
     /// They are hidden from `entries` and must not light the menubar icon for
-    /// as long as they keep misbehaving. An identity is forgotten as soon as
-    /// it leaves the misbehaving list (it recovered or exited), so a later
-    /// re-flag shows up as new. In-memory only: never persisted, so a restart
+    /// as long as they keep misbehaving. An identity is forgotten when it
+    /// exits or a full measuring window shows it no longer misbehaves.
+    /// In-memory only: never persisted, so a restart
     /// forgets every acknowledgement. Keyed by identity, not command, so other
     /// processes with the same name are unaffected.
     public private(set) var acknowledged: Set<String> = []
@@ -59,25 +79,32 @@ public struct StickyRetention {
         }
     }
 
-    /// Re-apply the live misbehaving list. Live processes upsert their entry;
-    /// entries missing from the list become resolved (when retention is on)
-    /// or are dropped (when retention is off). Acknowledged identities are
-    /// skipped while they stay misbehaving and forgotten once they leave it.
-    public mutating func apply(_ result: WindowTracker.UpdateResult, now: Date = Date()) {
-        apply(result.misbehaving, now: now, flagReasons: result.flagReasons)
+    /// An empty offender list during warm-up is not proof of recovery. Only
+    /// forget identities absent from the process table until measurement ends.
+    public mutating func apply(_ outcome: ScanOutcome) {
+        let result = outcome.result
+        let live = Set(result.misbehaving.map(\.identity))
+        acknowledged.formIntersection(result.isMeasuring
+            ? Set(outcome.snapshot.map(\.identityKey)) : live)
+        updateRows(result.misbehaving, now: outcome.scannedAt, flagReasons: result.flagReasons)
     }
 
+    /// Apply a fully measured offender list.
     public mutating func apply(_ misbehaving: [TrackedProcess], now: Date = Date()) {
-        apply(misbehaving, now: now, flagReasons: [:])
+        acknowledged.formIntersection(Set(misbehaving.map(\.identity)))
+        updateRows(misbehaving, now: now, flagReasons: [:])
     }
 
-    private mutating func apply(_ misbehaving: [TrackedProcess], now: Date,
-                                flagReasons: [String: FlagReason]) {
-        let live = Set(misbehaving.map { $0.identity })
+    /// The old measurements no longer drive the live list. This is not a
+    /// scan, so it says nothing about whether acknowledged identities exited.
+    public mutating func resetMeasurements(now: Date = Date()) {
+        updateRows([], now: now, flagReasons: [:])
+    }
 
-        // Forget acknowledgements for processes that recovered or exited:
-        // only identities still misbehaving stay suppressed.
-        acknowledged.formIntersection(live)
+    private mutating func updateRows(_ misbehaving: [TrackedProcess], now: Date,
+                                     flagReasons: [String: FlagReason]) {
+        prune(now: now)
+        let live = Set(misbehaving.map(\.identity))
 
         for proc in misbehaving where !acknowledged.contains(proc.identity) {
             if let idx = entries.firstIndex(where: { $0.identity == proc.identity }) {
@@ -89,8 +116,15 @@ public struct StickyRetention {
                 entry.cpuPercent = proc.cpuPercent
                 entry.flagReason = flagReasons[proc.identity]
                 entry.lastActiveAt = now
+                entry.resolvedAt = nil
                 entry.isActive = true
-                entries[idx] = entry
+                if entries[idx].isActive {
+                    entries[idx] = entry
+                } else {
+                    // Reactivated rows join the end of the active group.
+                    entries.remove(at: idx)
+                    entries.append(entry)
+                }
             } else {
                 entries.append(Entry(
                     identity: proc.identity,
@@ -107,18 +141,49 @@ public struct StickyRetention {
             }
         }
 
-        if isEnabled {
-            for idx in entries.indices where !live.contains(entries[idx].identity) {
-                entries[idx].isActive = false
-            }
-        } else {
+        guard isEnabled else {
             entries.removeAll { !live.contains($0.identity) }
+            return
+        }
+        for idx in entries.indices where entries[idx].isActive && !live.contains(entries[idx].identity) {
+            entries[idx].isActive = false
+            entries[idx].resolvedAt = now
         }
 
-        entries.sort { first, second in
-            if first.isActive != second.isActive { return first.isActive }
-            return first.lastActiveAt > second.lastActiveAt
+        // Stable partition: active rows keep their places relative to each other.
+        let active = entries.filter(\.isActive)
+        var resolved = entries.filter { !$0.isActive }
+        if resolved.count > Self.resolvedLimit {
+            let newest = resolved.sorted { ($0.resolvedAt ?? .distantPast) > ($1.resolvedAt ?? .distantPast) }
+            let keep = Set(newest.prefix(Self.resolvedLimit).map(\.identity))
+            resolved.removeAll { !keep.contains($0.identity) }
         }
+        entries = active + resolved
+    }
+
+    /// Time-based housekeeping also runs when collection stalls or fails.
+    public mutating func prune(now: Date = Date()) {
+        entries.removeAll { entry in
+            guard let resolvedAt = entry.resolvedAt else { return false }
+            return now.timeIntervalSince(resolvedAt) >= Self.resolvedLifetime
+        }
+        for idx in entries.indices {
+            if let failure = entries[idx].killFailure,
+               now.timeIntervalSince(failure.at) >= Self.killFailureLifetime {
+                entries[idx].killFailure = nil
+            }
+        }
+    }
+
+    public mutating func recordKillFailure(_ reason: ProcessKiller.Failure, for identity: String,
+                                          now: Date = Date()) {
+        guard let idx = entries.firstIndex(where: { $0.identity == identity }) else { return }
+        entries[idx].killFailure = KillFailureNotice(reason: reason, at: now)
+    }
+
+    public mutating func clearKillFailure(for identity: String) {
+        guard let idx = entries.firstIndex(where: { $0.identity == identity }) else { return }
+        entries[idx].killFailure = nil
     }
 
     /// Hide the entry. When the entry is still active (the process is still

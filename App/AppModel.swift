@@ -191,7 +191,10 @@ final class AppModel: ObservableObject {
     /// running the scheduler skips this tick; `ps` never runs on the main
     /// actor and results come back via `apply`.
     private func requestScan() {
-        guard isRunning, !isResettingScan else { return }
+        guard isRunning else { return }
+        retention.prune()
+        if offenders != retention.entries { offenders = retention.entries }
+        guard !isResettingScan else { return }
         let scheduler = self.scheduler
         let generation = scanGeneration
         Task {
@@ -246,7 +249,7 @@ final class AppModel: ObservableObject {
         }
 
         previousIdentities = currentKeys
-        retention.apply(result, now: now)
+        retention.apply(outcome)
         // Bound the cache to rows that can still unflag or are retained.
         let relevant = Set(retention.entries.map(\.identity))
             .union(result.misbehaving.map(\.identity))
@@ -300,7 +303,7 @@ final class AppModel: ObservableObject {
         isResettingScan = true
         isMeasuring = true
         lastScanAt = nil
-        retention.apply([])
+        retention.resetMeasurements()
         offenders = retention.entries
         refreshIconFromEntries()
         await scheduler.reset()
@@ -376,27 +379,27 @@ final class AppModel: ObservableObject {
     func confirmKill() {
         guard let entry = pendingKill else { return }
         pendingKill = nil
+        retention.clearKillFailure(for: entry.identity)
+        offenders = retention.entries
         eventLog.record(.killRequested, identity: entry.identity, detail: entry.command)
         history = eventLog.entries
         let collector = self.collector
         Task.detached { [weak self] in
-            // Identity check runs right before SIGTERM, off the main actor.
-            guard ProcessIdentity.verify(pid: entry.pid, startedAt: entry.startedAt,
-                                         collect: { try collector.collect() }) else {
-                await self?.recordKillFailure(identity: entry.identity, detail: ProcessIdentity.changedMessage)
-                return
+            switch ProcessKiller.send(.terminate, pid: entry.pid, startedAt: entry.startedAt,
+                                      collect: { try collector.collect() }) {
+            case .success:
+                await self?.killTerminated(entry)
+            case .failure(let reason):
+                await self?.recordKillFailure(identity: entry.identity, reason: reason)
             }
-            guard ProcessKiller.terminate(pid: entry.pid) else {
-                await self?.recordKillFailure(identity: entry.identity,
-                                              detail: "SIGTERM not delivered (process gone or not permitted)")
-                return
-            }
-            await self?.killTerminated(entry)
         }
     }
 
-    @MainActor private func recordKillFailure(identity: String, detail: String) {
-        eventLog.record(.killFailed, identity: identity, detail: detail)
+    private func recordKillFailure(identity: String, reason: ProcessKiller.Failure) {
+        let now = Date()
+        retention.recordKillFailure(reason, for: identity, now: now)
+        eventLog.record(.killFailed, identity: identity, detail: reason.message, at: now)
+        offenders = retention.entries
         history = eventLog.entries
     }
 
@@ -426,18 +429,13 @@ final class AppModel: ObservableObject {
                         await self?.killCompleted(identity: identity, detail: "SIGTERM")
                         return
                     }
-                    // PID may have been reused during the grace period: re-verify
-                    // right before SIGKILL.
-                    guard ProcessIdentity.verify(pid: pid, startedAt: startedAt,
-                                                 collect: { try collector.collect() }) else {
-                        await self?.recordKillFailure(identity: identity, detail: ProcessIdentity.changedMessage)
-                        return
-                    }
-                    let forced = ProcessKiller.forceKill(pid: pid)
-                    if forced {
+                    // Re-verify right before SIGKILL; the PID can be reused during grace.
+                    switch ProcessKiller.send(.forceKill, pid: pid, startedAt: startedAt,
+                                              collect: { try collector.collect() }) {
+                    case .success:
                         await self?.killCompleted(identity: identity, detail: "SIGKILL after grace")
-                    } else {
-                        await self?.recordKillFailure(identity: identity, detail: "SIGKILL not delivered")
+                    case .failure(let reason):
+                        await self?.recordKillFailure(identity: identity, reason: reason)
                     }
                 }
             }
